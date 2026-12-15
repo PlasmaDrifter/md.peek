@@ -53,8 +53,19 @@ impl Theme {
             ..visuals.code
         };
 
+        // egui_commonmark uses `strong_text_color()` (active.fg_stroke) for headings,
+        // bold text, and list markers. Keep it slightly higher contrast than body text
+        // so **bold** stands out without turning list markers accent-colored.
+        let strong_color = if self.is_dark {
+            Color32::from_rgb(0xf8, 0xfa, 0xfc)
+        } else {
+            Color32::from_rgb(0x0b, 0x0e, 0x14)
+        };
+
         visuals.selection.bg_fill = self.selection;
-        visuals.selection.stroke = Stroke::new(1.0, self.accent);
+        // Button::CLASS_SELECTED paints text using selection.stroke.color, so use high-contrast
+        // primary text color rather than accent color on top of selection.bg_fill.
+        visuals.selection.stroke = Stroke::new(1.0, strong_color);
 
         visuals.widgets.noninteractive.bg_fill = self.surface;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border);
@@ -66,16 +77,8 @@ impl Theme {
 
         visuals.widgets.hovered.bg_fill = self.surface_alt;
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, self.accent);
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, self.text);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, strong_color);
 
-        // egui_commonmark uses `strong_text_color()` (active.fg_stroke) for headings,
-        // bold text, and list markers. Keep it slightly higher contrast than body text
-        // so **bold** stands out without turning list markers accent-colored.
-        let strong_color = if self.is_dark {
-            Color32::from_rgb(0xf8, 0xfa, 0xfc)
-        } else {
-            Color32::from_rgb(0x0b, 0x0e, 0x14)
-        };
         visuals.widgets.active.bg_fill = self.surface;
         visuals.widgets.active.bg_stroke = Stroke::new(1.5, self.accent);
         visuals.widgets.active.fg_stroke = Stroke::new(1.5, strong_color);
@@ -90,7 +93,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 }
 
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
-    Color32::from_rgba_premultiplied(r, g, b, a)
+    Color32::from_rgba_unmultiplied_const(r, g, b, a)
 }
 
 /// All built-in themes.
