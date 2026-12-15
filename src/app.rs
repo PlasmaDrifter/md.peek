@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontId, Key, Layout, Modifiers, Pos2, Rect,
+    self, Align, Color32, CornerRadius, FontFamily, FontId, Key, Layout, Modifiers, Pos2, Rect,
     ResizeDirection, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Vec2,
     ViewportCommand,
 };
@@ -702,11 +702,11 @@ impl MdPeekApp {
         let ctx = ui.ctx().clone();
         let theme = *get_theme(&self.settings.theme);
         egui::Panel::top("top_bar")
-            .min_size(42.0)
+            .min_size(34.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme.surface)
-                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .inner_margin(egui::Margin::symmetric(10, 5))
                     .stroke(Stroke::new(1.0, theme.border)),
             )
             .show(ui, |ui| {
@@ -725,11 +725,20 @@ impl MdPeekApp {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(self.maximized));
                 }
 
-                ui.spacing_mut().item_spacing.x = 6.0;
+                // egui 0.38 ButtonStyle uses TextStyle::Body, so scope UI-metrics font to top_bar
+                let ui_font = FontId::new(13.0, FontFamily::Name("Ui".into()));
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Body, ui_font.clone());
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Button, ui_font);
+
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
                 ui.spacing_mut().button_padding = Vec2::new(10.0, 3.0);
                 ui.spacing_mut().interact_size.y = 24.0;
 
-                let row_size = Vec2::new(ui.available_width(), 26.0);
+                let row_size = Vec2::new(ui.available_width(), 24.0);
                 ui.allocate_ui_with_layout(row_size, Layout::left_to_right(Align::Center), |ui| {
                     if ui.button("Open").clicked() {
                         self.open_file_dialog();

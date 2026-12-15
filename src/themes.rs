@@ -399,6 +399,8 @@ pub fn install_system_fonts(ctx: &egui::Context) {
         fonts
             .families
             .insert(FontFamily::Name("Ui".into()), ui_list);
+    } else if let Some(prop) = fonts.families.get(&FontFamily::Proportional).cloned() {
+        fonts.families.insert(FontFamily::Name("Ui".into()), prop);
     }
 
     if let Some(mut bytes) = resolve_system_font(
@@ -498,11 +500,7 @@ pub fn apply_typography(
         egui::TextStyle::Monospace,
         egui::FontId::new((font_size * 0.88).round(), FontFamily::Monospace),
     );
-    let ui_family = if ctx.fonts(|f| f.families().contains(&FontFamily::Name("Ui".into()))) {
-        FontFamily::Name("Ui".into())
-    } else {
-        FontFamily::Proportional
-    };
+    let ui_family = FontFamily::Name("Ui".into());
     style.text_styles.insert(
         egui::TextStyle::Button,
         egui::FontId::new(13.0, ui_family.clone()),
