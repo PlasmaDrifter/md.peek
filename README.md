@@ -1,4 +1,4 @@
-# mdpeek (`md.Viewer`)
+# mdpeek (`md.peek`)
 
 A fast, frameless native Rust Markdown reader and split-pane editor built with [`eframe`](https://crates.io/crates/eframe) (`egui` + `glow`) and [`egui_commonmark`](https://crates.io/crates/egui_commonmark).
 
@@ -30,17 +30,13 @@ Benchmarked back-to-back launching against a sample `README.md` file across 3 ru
 
 ## Screenshots
 
-### Dark Theme (Default)
+### Dark Theme (Default — Images, SVGs & Inline Data URIs)
 
 ![mdpeek Dark Theme](assets/screenshots/theme-dark.png)
 
-### Gruvbox Dark Theme
+### Gruvbox Dark Theme (Local PNG & SVG Rendering)
 
 ![mdpeek Gruvbox Dark Theme](assets/screenshots/theme-gruvbox-dark.png)
-
-### Tokyo Night Theme
-
-![mdpeek Tokyo Night Theme](assets/screenshots/theme-tokyo-night.png)
 
 ### Split Editor + Live Preview
 
@@ -63,8 +59,8 @@ MDPEEK_WAYLAND=1 mdpeek path/to/file.md
 Builds the optimized release binary, installs `mdpeek` to `~/.local/bin/mdpeek`, installs the icon and `.desktop` menu entry (`Utilities`), and optionally registers it as the default `.md` file handler:
 
 ```bash
-git clone https://github.com/PlasmaDrifter/md.Viewer.git
-cd md.Viewer
+git clone https://github.com/PlasmaDrifter/md.peek.git
+cd md.peek
 ./install.sh
 ```
 
