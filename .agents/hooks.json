@@ -1,0 +1,27 @@
+{
+  "memory": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/memory_hook.py --event session_start"
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/memory_hook.py --event pre_invocation"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/memory_hook.py --event pre_tool_use"
+          }
+        ]
+      }
+    ]
+  }
+}

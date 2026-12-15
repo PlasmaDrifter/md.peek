@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=mdpeek
+GenericName=Markdown Viewer
+Comment=Fast native Rust Markdown reader and editor
+Exec=mdpeek %F
+Icon=mdpeek
+Terminal=false
+Type=Application
+Categories=Utility;
+MimeType=text/markdown;text/x-markdown;
+StartupNotify=true
+StartupWMClass=mdpeek

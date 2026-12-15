@@ -1,0 +1,542 @@
+//! Built-in color themes, system font loading, and typography presets for mdpeek.
+
+use std::fs;
+use std::process::Command;
+use std::sync::Arc;
+
+use eframe::egui::style::CodeVisuals;
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Vec2, Visuals,
+};
+
+use crate::settings::FontStyle;
+
+/// Color palette for the native UI and rendered Markdown.
+#[derive(Debug, Clone, Copy)]
+pub struct Theme {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub is_dark: bool,
+    pub bg: Color32,
+    pub surface: Color32,
+    pub surface_alt: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub border: Color32,
+    pub accent: Color32,
+    pub selection: Color32,
+}
+
+impl Theme {
+    /// Convert this theme into an `egui::Visuals` configuration.
+    pub fn to_visuals(self) -> Visuals {
+        let mut visuals = if self.is_dark {
+            Visuals::dark()
+        } else {
+            Visuals::light()
+        };
+
+        visuals.dark_mode = self.is_dark;
+        visuals.panel_fill = self.bg;
+        visuals.window_fill = self.surface;
+        visuals.faint_bg_color = self.surface;
+        visuals.extreme_bg_color = self.surface;
+        visuals.hyperlink_color = self.accent;
+        visuals.override_text_color = Some(self.text);
+        visuals.weak_text_color = Some(self.muted);
+        visuals.text_options.font_hinting = true;
+
+        visuals.code = CodeVisuals {
+            bg_color: self.surface_alt,
+            stroke: Stroke::new(0.0, Color32::TRANSPARENT),
+            text_color: Some(self.text),
+            corner_radius: CornerRadius::same(4),
+            ..visuals.code
+        };
+
+        visuals.selection.bg_fill = self.selection;
+        visuals.selection.stroke = Stroke::new(1.0, self.accent);
+
+        visuals.widgets.noninteractive.bg_fill = self.surface;
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text);
+
+        visuals.widgets.inactive.bg_fill = self.surface_alt;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, self.border);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text);
+
+        visuals.widgets.hovered.bg_fill = self.surface_alt;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, self.accent);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, self.text);
+
+        // egui_commonmark uses `strong_text_color()` (active.fg_stroke) for headings,
+        // bold text, and list markers, so keep it crisp primary text rather than accent blue.
+        visuals.widgets.active.bg_fill = self.surface;
+        visuals.widgets.active.bg_stroke = Stroke::new(1.5, self.accent);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.5, self.text);
+
+        visuals.window_stroke = Stroke::new(1.0, self.border);
+        visuals
+    }
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(r, g, b, a)
+}
+
+/// All built-in themes.
+pub const THEMES: &[Theme] = &[
+    Theme {
+        key: "dark",
+        label: "Dark",
+        is_dark: true,
+        bg: rgb(0x14, 0x16, 0x1a),
+        surface: rgb(0x1c, 0x20, 0x26),
+        surface_alt: rgb(0x23, 0x28, 0x30),
+        text: rgb(0xe6, 0xe9, 0xef),
+        muted: rgb(0x9a, 0xa4, 0xb2),
+        border: rgb(0x2c, 0x32, 0x3c),
+        accent: rgb(0x6c, 0xb6, 0xff),
+        selection: rgba(0x30, 0x52, 0x73, 0x90),
+    },
+    Theme {
+        key: "midnight",
+        label: "Midnight",
+        is_dark: true,
+        bg: rgb(0x0a, 0x0b, 0x0e),
+        surface: rgb(0x12, 0x14, 0x1a),
+        surface_alt: rgb(0x1a, 0x1d, 0x26),
+        text: rgb(0xe4, 0xe7, 0xec),
+        muted: rgb(0x8b, 0x93, 0xa5),
+        border: rgb(0x22, 0x26, 0x32),
+        accent: rgb(0x7a, 0xa2, 0xf7),
+        selection: rgba(0x36, 0x48, 0x70, 0x90),
+    },
+    Theme {
+        key: "nord",
+        label: "Nord",
+        is_dark: true,
+        bg: rgb(0x2e, 0x34, 0x40),
+        surface: rgb(0x3b, 0x42, 0x52),
+        surface_alt: rgb(0x43, 0x4c, 0x5e),
+        text: rgb(0xec, 0xef, 0xf4),
+        muted: rgb(0xd8, 0xde, 0xe9),
+        border: rgb(0x4c, 0x56, 0x6a),
+        accent: rgb(0x88, 0xc0, 0xd0),
+        selection: rgba(0x40, 0x60, 0x68, 0x90),
+    },
+    Theme {
+        key: "dracula",
+        label: "Dracula",
+        is_dark: true,
+        bg: rgb(0x28, 0x2a, 0x36),
+        surface: rgb(0x31, 0x34, 0x42),
+        surface_alt: rgb(0x3b, 0x3f, 0x51),
+        text: rgb(0xf8, 0xf8, 0xf2),
+        muted: rgb(0xbd, 0x93, 0xf9),
+        border: rgb(0x44, 0x47, 0x5a),
+        accent: rgb(0x8b, 0xe9, 0xfd),
+        selection: rgba(0x52, 0x40, 0x70, 0x90),
+    },
+    Theme {
+        key: "tokyo_night",
+        label: "Tokyo Night",
+        is_dark: true,
+        bg: rgb(0x1a, 0x1b, 0x26),
+        surface: rgb(0x22, 0x24, 0x36),
+        surface_alt: rgb(0x29, 0x2e, 0x42),
+        text: rgb(0xc0, 0xca, 0xf5),
+        muted: rgb(0x73, 0x7a, 0xa2),
+        border: rgb(0x3b, 0x42, 0x61),
+        accent: rgb(0x7a, 0xa2, 0xf7),
+        selection: rgba(0x38, 0x4b, 0x73, 0x90),
+    },
+    Theme {
+        key: "catppuccin_mocha",
+        label: "Catppuccin Mocha",
+        is_dark: true,
+        bg: rgb(0x1e, 0x1e, 0x2e),
+        surface: rgb(0x26, 0x26, 0x37),
+        surface_alt: rgb(0x31, 0x32, 0x44),
+        text: rgb(0xcd, 0xd6, 0xf4),
+        muted: rgb(0xa6, 0xad, 0xc8),
+        border: rgb(0x45, 0x47, 0x5a),
+        accent: rgb(0x89, 0xb4, 0xfa),
+        selection: rgba(0x40, 0x54, 0x78, 0x90),
+    },
+    Theme {
+        key: "gruvbox_dark",
+        label: "Gruvbox Dark",
+        is_dark: true,
+        bg: rgb(0x1d, 0x20, 0x21),
+        surface: rgb(0x28, 0x28, 0x28),
+        surface_alt: rgb(0x32, 0x30, 0x2f),
+        text: rgb(0xeb, 0xdb, 0xb2),
+        muted: rgb(0xa8, 0x99, 0x84),
+        border: rgb(0x3c, 0x38, 0x36),
+        accent: rgb(0xfe, 0x80, 0x19),
+        selection: rgba(0x70, 0x3a, 0x12, 0x90),
+    },
+    Theme {
+        key: "solarized_dark",
+        label: "Solarized Dark",
+        is_dark: true,
+        bg: rgb(0x00, 0x2b, 0x36),
+        surface: rgb(0x07, 0x36, 0x42),
+        surface_alt: rgb(0x0d, 0x43, 0x52),
+        text: rgb(0x93, 0xa1, 0xa1),
+        muted: rgb(0x65, 0x7b, 0x83),
+        border: rgb(0x17, 0x4c, 0x5a),
+        accent: rgb(0x26, 0x8b, 0xd2),
+        selection: rgba(0x16, 0x50, 0x76, 0x90),
+    },
+    Theme {
+        key: "light",
+        label: "Light",
+        is_dark: false,
+        bg: rgb(0xfc, 0xfc, 0xfd),
+        surface: rgb(0xf3, 0xf4, 0xf6),
+        surface_alt: rgb(0xea, 0xec, 0xf0),
+        text: rgb(0x1f, 0x23, 0x28),
+        muted: rgb(0x59, 0x63, 0x6e),
+        border: rgb(0xd0, 0xd7, 0xde),
+        accent: rgb(0x09, 0x69, 0xda),
+        selection: rgba(0x68, 0xa2, 0xe8, 0x60),
+    },
+    Theme {
+        key: "sepia",
+        label: "Sepia",
+        is_dark: false,
+        bg: rgb(0xf5, 0xef, 0xe2),
+        surface: rgb(0xeb, 0xe3, 0xd1),
+        surface_alt: rgb(0xe3, 0xd8, 0xc2),
+        text: rgb(0x3b, 0x2f, 0x23),
+        muted: rgb(0x6e, 0x5c, 0x49),
+        border: rgb(0xd2, 0xc4, 0xaa),
+        accent: rgb(0x8c, 0x4a, 0x1c),
+        selection: rgba(0xb4, 0x8a, 0x64, 0x60),
+    },
+];
+
+/// Look up a theme by key, falling back to `dark`.
+pub fn get_theme(key: &str) -> &'static Theme {
+    THEMES.iter().find(|t| t.key == key).unwrap_or(&THEMES[0])
+}
+
+/// Return the next theme key after `current_key`.
+pub fn next_theme_key(current_key: &str) -> &'static str {
+    let idx = THEMES
+        .iter()
+        .position(|t| t.key == current_key)
+        .unwrap_or(0);
+    THEMES[(idx + 1) % THEMES.len()].key
+}
+
+fn find_sfnt_table(data: &[u8], tag: &[u8; 4]) -> Option<(usize, usize)> {
+    if data.len() < 12 {
+        return None;
+    }
+    let num_tables = u16::from_be_bytes([data[4], data[5]]) as usize;
+    let dir_end = 12 + num_tables * 16;
+    if data.len() < dir_end {
+        return None;
+    }
+    for i in 0..num_tables {
+        let entry = 12 + i * 16;
+        if &data[entry..entry + 4] == tag {
+            let offset = u32::from_be_bytes([
+                data[entry + 8],
+                data[entry + 9],
+                data[entry + 10],
+                data[entry + 11],
+            ]) as usize;
+            let len = u32::from_be_bytes([
+                data[entry + 12],
+                data[entry + 13],
+                data[entry + 14],
+                data[entry + 15],
+            ]) as usize;
+            if offset + len <= data.len() {
+                return Some((offset, len));
+            }
+        }
+    }
+    None
+}
+
+fn read_i16_be(data: &[u8], offset: usize) -> Option<i16> {
+    data.get(offset..offset + 2)
+        .map(|b| i16::from_be_bytes([b[0], b[1]]))
+}
+
+fn read_u16_be(data: &[u8], offset: usize) -> Option<u16> {
+    data.get(offset..offset + 2)
+        .map(|b| u16::from_be_bytes([b[0], b[1]]))
+}
+
+fn write_i16_be(data: &mut [u8], offset: usize, value: i16) {
+    if let Some(slot) = data.get_mut(offset..offset + 2) {
+        slot.copy_from_slice(&value.to_be_bytes());
+    }
+}
+
+/// Adjust SFNT vertical metrics in memory so epaint renders text at `target_ratio`
+/// (e.g. `1.62` matching CSS `line-height`), splitting extra space symmetrically
+/// between ascender and descender so centered markers (bullets, numbers) align.
+pub fn apply_line_height_to_ttf(data: &mut [u8], target_ratio: f32) {
+    let Some((head_off, head_len)) = find_sfnt_table(data, b"head") else {
+        return;
+    };
+    if head_len < 20 {
+        return;
+    }
+    let Some(units_per_em) = read_u16_be(data, head_off + 18) else {
+        return;
+    };
+    if units_per_em == 0 {
+        return;
+    }
+    let target_total = (f32::from(units_per_em) * target_ratio).round() as i32;
+
+    if let Some((os2_off, os2_len)) = find_sfnt_table(data, b"OS/2")
+        && os2_len >= 74
+        && let (Some(fs_sel), Some(typo_asc), Some(typo_desc)) = (
+            read_u16_be(data, os2_off + 62),
+            read_i16_be(data, os2_off + 68),
+            read_i16_be(data, os2_off + 70),
+        )
+        && (fs_sel & 0x0080) != 0
+    {
+        let current = i32::from(typo_asc) - i32::from(typo_desc);
+        let extra = (target_total - current).max(0);
+        let top_pad = extra / 2;
+        let bot_pad = extra - top_pad;
+        let new_asc = (i32::from(typo_asc) + top_pad).min(i32::from(i16::MAX)) as i16;
+        let new_desc = (i32::from(typo_desc) - bot_pad).max(i32::from(i16::MIN)) as i16;
+        write_i16_be(data, os2_off + 68, new_asc);
+        write_i16_be(data, os2_off + 70, new_desc);
+        write_i16_be(data, os2_off + 72, 0);
+    }
+
+    if let Some((hhea_off, hhea_len)) = find_sfnt_table(data, b"hhea")
+        && hhea_len >= 10
+        && let (Some(asc), Some(desc)) = (
+            read_i16_be(data, hhea_off + 4),
+            read_i16_be(data, hhea_off + 6),
+        )
+    {
+        let current = i32::from(asc) - i32::from(desc);
+        let extra = (target_total - current).max(0);
+        let top_pad = extra / 2;
+        let bot_pad = extra - top_pad;
+        let new_asc = (i32::from(asc) + top_pad).min(i32::from(i16::MAX)) as i16;
+        let new_desc = (i32::from(desc) - bot_pad).max(i32::from(i16::MIN)) as i16;
+        write_i16_be(data, hhea_off + 4, new_asc);
+        write_i16_be(data, hhea_off + 6, new_desc);
+        write_i16_be(data, hhea_off + 8, 0);
+    }
+}
+
+fn resolve_system_font(pattern: &str, fallbacks: &[&str]) -> Option<Vec<u8>> {
+    if let Ok(output) = Command::new("fc-match")
+        .args(["-f", "%{file}", pattern])
+        .output()
+        && output.status.success()
+    {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !path.is_empty()
+            && let Ok(bytes) = fs::read(&path)
+        {
+            return Some(bytes);
+        }
+    }
+    for path in fallbacks {
+        if let Ok(bytes) = fs::read(path) {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+/// Install crisp system sans, bold heading, serif, and monospace fonts into `egui`.
+pub fn install_system_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+
+    if let Some(mut bytes) = resolve_system_font(
+        "sans",
+        &[
+            "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        ],
+    ) {
+        apply_line_height_to_ttf(&mut bytes, 1.62);
+        fonts
+            .font_data
+            .insert("sys_sans".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "sys_sans".to_owned());
+    }
+
+    if let Some(mut bytes) = resolve_system_font(
+        "sans:bold",
+        &[
+            "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        ],
+    ) {
+        apply_line_height_to_ttf(&mut bytes, 1.45);
+        fonts.font_data.insert(
+            "sys_heading".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+        let mut heading_list = vec!["sys_heading".to_owned()];
+        if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+            heading_list.extend(prop.iter().cloned());
+        }
+        fonts
+            .families
+            .insert(FontFamily::Name("Heading".into()), heading_list);
+    }
+
+    if let Some(mut bytes) = resolve_system_font(
+        "serif",
+        &[
+            "/usr/share/fonts/google-noto/NotoSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+        ],
+    ) {
+        apply_line_height_to_ttf(&mut bytes, 1.62);
+        fonts.font_data.insert(
+            "sys_serif".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+        let mut serif_list = vec!["sys_serif".to_owned()];
+        if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+            serif_list.extend(prop.iter().cloned());
+        }
+        fonts
+            .families
+            .insert(FontFamily::Name("Serif".into()), serif_list);
+    }
+
+    if let Some(mut bytes) = resolve_system_font(
+        "monospace",
+        &[
+            "/usr/share/fonts/google-noto/NotoSansMono-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
+        ],
+    ) {
+        apply_line_height_to_ttf(&mut bytes, 1.48);
+        fonts
+            .font_data
+            .insert("sys_mono".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, "sys_mono".to_owned());
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+/// Apply font size, family, and generous reading spacing to `egui::Context`.
+pub fn apply_typography(
+    ctx: &egui::Context,
+    egui_theme: egui::Theme,
+    font_size: f32,
+    font_style: FontStyle,
+) {
+    let mut style = (*ctx.style_of(egui_theme)).clone();
+    let body_family = match font_style {
+        FontStyle::Sans => FontFamily::Proportional,
+        FontStyle::Serif => FontFamily::Name("Serif".into()),
+        FontStyle::Mono => FontFamily::Monospace,
+    };
+    let heading_family = match font_style {
+        FontStyle::Sans => FontFamily::Name("Heading".into()),
+        FontStyle::Serif => FontFamily::Name("Serif".into()),
+        FontStyle::Mono => FontFamily::Monospace,
+    };
+
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        egui::FontId::new(font_size, body_family),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::new((font_size * 1.95).round(), heading_family),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Monospace,
+        egui::FontId::new((font_size * 0.88).round(), FontFamily::Monospace),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Button,
+        egui::FontId::new(13.0, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::new(11.5, FontFamily::Proportional),
+    );
+
+    style.spacing.item_spacing = Vec2::new(6.0, 11.0);
+    style.spacing.indent = 22.0;
+
+    ctx.set_style_of(egui_theme, style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_theme_falls_back_to_dark() {
+        assert_eq!(get_theme("unknown").key, "dark");
+        assert_eq!(get_theme("dracula").label, "Dracula");
+    }
+
+    #[test]
+    fn next_theme_wraps_around() {
+        let last = THEMES.last().map(|t| t.key).unwrap_or("dark");
+        assert_eq!(next_theme_key(last), THEMES[0].key);
+    }
+
+    #[test]
+    fn apply_line_height_updates_hhea_gap() {
+        let mut ttf = vec![0_u8; 64];
+        // SFNT header: 2 tables (head, hhea)
+        ttf[5] = 2;
+        // head entry at 12: offset=44, len=20 (fits? extend buf)
+        ttf.resize(128, 0);
+        ttf[12..16].copy_from_slice(b"head");
+        ttf[20..24].copy_from_slice(&44_u32.to_be_bytes());
+        ttf[24..28].copy_from_slice(&20_u32.to_be_bytes());
+        // unitsPerEm = 1000 at head + 18 = 62
+        ttf[62..64].copy_from_slice(&1000_u16.to_be_bytes());
+
+        // hhea entry at 28: offset=70, len=16
+        ttf[28..32].copy_from_slice(b"hhea");
+        ttf[36..40].copy_from_slice(&70_u32.to_be_bytes());
+        ttf[40..44].copy_from_slice(&16_u32.to_be_bytes());
+        // ascender=800, descender=-200, lineGap=0 -> total=1000
+        ttf[74..76].copy_from_slice(&800_i16.to_be_bytes());
+        ttf[76..78].copy_from_slice(&(-200_i16).to_be_bytes());
+
+        apply_line_height_to_ttf(&mut ttf, 1.65);
+        assert_eq!(read_i16_be(&ttf, 74), Some(1125));
+        assert_eq!(read_i16_be(&ttf, 76), Some(-525));
+        assert_eq!(read_i16_be(&ttf, 78), Some(0));
+    }
+}
