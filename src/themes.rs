@@ -366,7 +366,7 @@ fn resolve_system_font(pattern: &str, fallbacks: &[&str]) -> Option<Vec<u8>> {
 pub fn install_system_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
-    if let Some(mut bytes) = resolve_system_font(
+    if let Some(bytes) = resolve_system_font(
         "sans",
         &[
             "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
@@ -374,15 +374,31 @@ pub fn install_system_fonts(ctx: &egui::Context) {
             "/usr/share/fonts/TTF/DejaVuSans.ttf",
         ],
     ) {
-        apply_line_height_to_ttf(&mut bytes, 1.62);
-        fonts
-            .font_data
-            .insert("sys_sans".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        let ui_bytes = bytes.clone();
+        fonts.font_data.insert(
+            "sys_ui".to_owned(),
+            Arc::new(FontData::from_owned(ui_bytes)),
+        );
+
+        let mut body_bytes = bytes;
+        apply_line_height_to_ttf(&mut body_bytes, 1.62);
+        fonts.font_data.insert(
+            "sys_sans".to_owned(),
+            Arc::new(FontData::from_owned(body_bytes)),
+        );
         fonts
             .families
             .entry(FontFamily::Proportional)
             .or_default()
             .insert(0, "sys_sans".to_owned());
+
+        let mut ui_list = vec!["sys_ui".to_owned()];
+        if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+            ui_list.extend(prop.iter().cloned());
+        }
+        fonts
+            .families
+            .insert(FontFamily::Name("Ui".into()), ui_list);
     }
 
     if let Some(mut bytes) = resolve_system_font(
@@ -482,14 +498,18 @@ pub fn apply_typography(
         egui::TextStyle::Monospace,
         egui::FontId::new((font_size * 0.88).round(), FontFamily::Monospace),
     );
+    let ui_family = if ctx.fonts(|f| f.families().contains(&FontFamily::Name("Ui".into()))) {
+        FontFamily::Name("Ui".into())
+    } else {
+        FontFamily::Proportional
+    };
     style.text_styles.insert(
         egui::TextStyle::Button,
-        egui::FontId::new(13.0, FontFamily::Proportional),
+        egui::FontId::new(13.0, ui_family.clone()),
     );
-    style.text_styles.insert(
-        egui::TextStyle::Small,
-        egui::FontId::new(11.5, FontFamily::Proportional),
-    );
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, egui::FontId::new(11.5, ui_family));
 
     style.spacing.item_spacing = Vec2::new(6.0, 11.0);
     style.spacing.indent = 22.0;

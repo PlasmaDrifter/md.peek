@@ -7,8 +7,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Key, Layout, Modifiers, Pos2, Rect, ResizeDirection, RichText,
-    ScrollArea, Sense, Stroke, TextEdit, Vec2, ViewportCommand,
+    self, Align, Color32, CornerRadius, FontId, Key, Layout, Modifiers, Pos2, Rect,
+    ResizeDirection, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Vec2,
+    ViewportCommand,
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -38,6 +39,78 @@ fn edge_resize_direction(rect: Rect, pos: Pos2) -> Option<ResizeDirection> {
         (_, _, _, true) => Some(ResizeDirection::South),
         _ => None,
     }
+}
+
+#[derive(Clone, Copy)]
+enum WindowControlKind {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+fn window_control_button(
+    ui: &mut egui::Ui,
+    kind: WindowControlKind,
+    text_color: Color32,
+    accent: Color32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact(&response);
+        let fill = visuals.bg_fill;
+        let stroke = if response.hovered() {
+            Stroke::new(1.0, accent)
+        } else {
+            visuals.bg_stroke
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(4),
+            fill,
+            stroke,
+            StrokeKind::Inside,
+        );
+
+        let c = rect.center();
+        let icon_stroke = Stroke::new(1.4, text_color);
+        match kind {
+            WindowControlKind::Minimize => {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(c.x - 4.5, c.y + 2.5),
+                        Pos2::new(c.x + 4.5, c.y + 2.5),
+                    ],
+                    icon_stroke,
+                );
+            }
+            WindowControlKind::Maximize => {
+                let box_rect = Rect::from_center_size(c, Vec2::splat(8.5));
+                ui.painter().rect_stroke(
+                    box_rect,
+                    CornerRadius::same(1),
+                    icon_stroke,
+                    StrokeKind::Inside,
+                );
+            }
+            WindowControlKind::Close => {
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(c.x - 4.0, c.y - 4.0),
+                        Pos2::new(c.x + 4.0, c.y + 4.0),
+                    ],
+                    icon_stroke,
+                );
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(c.x + 4.0, c.y - 4.0),
+                        Pos2::new(c.x - 4.0, c.y + 4.0),
+                    ],
+                    icon_stroke,
+                );
+            }
+        }
+    }
+    response
 }
 
 const WELCOME_MARKDOWN: &str = r#"# mdpeek (Native Rust)
@@ -629,11 +702,11 @@ impl MdPeekApp {
         let ctx = ui.ctx().clone();
         let theme = *get_theme(&self.settings.theme);
         egui::Panel::top("top_bar")
-            .exact_size(38.0)
+            .min_size(42.0)
             .frame(
                 egui::Frame::new()
                     .fill(theme.surface)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .inner_margin(egui::Margin::symmetric(10, 8))
                     .stroke(Stroke::new(1.0, theme.border)),
             )
             .show(ui, |ui| {
@@ -652,31 +725,48 @@ impl MdPeekApp {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(self.maximized));
                 }
 
-                ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().button_padding = Vec2::new(10.0, 3.0);
+                ui.spacing_mut().interact_size.y = 24.0;
+
+                let row_size = Vec2::new(ui.available_width(), 26.0);
+                ui.allocate_ui_with_layout(row_size, Layout::left_to_right(Align::Center), |ui| {
                     if ui.button("Open").clicked() {
                         self.open_file_dialog();
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_sized([24.0, 24.0], egui::Button::new("X"))
-                            .on_hover_text("Close (Ctrl+Q)")
-                            .clicked()
+                        if window_control_button(
+                            ui,
+                            WindowControlKind::Close,
+                            theme.text,
+                            theme.accent,
+                        )
+                        .on_hover_text("Close (Ctrl+Q)")
+                        .clicked()
                         {
                             ctx.send_viewport_cmd(ViewportCommand::Close);
                         }
-                        if ui
-                            .add_sized([26.0, 24.0], egui::Button::new("[]"))
-                            .on_hover_text("Maximize / Restore")
-                            .clicked()
+                        if window_control_button(
+                            ui,
+                            WindowControlKind::Maximize,
+                            theme.text,
+                            theme.accent,
+                        )
+                        .on_hover_text("Maximize / Restore")
+                        .clicked()
                         {
                             self.maximized = !self.maximized;
                             ctx.send_viewport_cmd(ViewportCommand::Maximized(self.maximized));
                         }
-                        if ui
-                            .add_sized([24.0, 24.0], egui::Button::new("_"))
-                            .on_hover_text("Minimize")
-                            .clicked()
+                        if window_control_button(
+                            ui,
+                            WindowControlKind::Minimize,
+                            theme.text,
+                            theme.accent,
+                        )
+                        .on_hover_text("Minimize")
+                        .clicked()
                         {
                             ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                         }
@@ -726,7 +816,10 @@ impl MdPeekApp {
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(display_path).color(theme.text).strong(),
+                                    RichText::new(display_path)
+                                        .color(theme.text)
+                                        .text_style(egui::TextStyle::Button)
+                                        .strong(),
                                 )
                                 .truncate(),
                             );
