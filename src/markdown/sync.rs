@@ -400,6 +400,16 @@ impl PlainProjection {
     }
 }
 
+fn fence_marker_at_line_start(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == ch).count();
+    (count >= 3).then_some((ch, count))
+}
+
 fn build_plain_projection(raw: &str) -> PlainProjection {
     let mut proj = PlainProjection {
         text: String::with_capacity(raw.len()),
@@ -410,102 +420,129 @@ fn build_plain_projection(raw: &str) -> PlainProjection {
     let mut i = 0;
     let mut at_line_start = true;
     let mut prev_ws = true;
+    let mut fence: Option<(char, usize)> = None;
 
     while i < bytes.len() {
         if at_line_start {
-            // Skip indentation and block-level Markdown markers (`#`, `>`, `- `, `1. `).
+            let line_end = raw[i..].find('\n').map_or(raw.len(), |rel| i + rel);
+            let line = raw[i..line_end].trim_end_matches('\r');
+            if let Some((fch, flen)) = fence {
+                if let Some((ch, count)) = fence_marker_at_line_start(line)
+                    && ch == fch
+                    && count >= flen
+                    && line
+                        .trim_start_matches([' ', '\t'])
+                        .trim_start_matches(fch)
+                        .trim()
+                        .is_empty()
+                {
+                    fence = None;
+                    i = (line_end + 1).min(raw.len());
+                    continue;
+                }
+            } else if let Some(opening) = fence_marker_at_line_start(line) {
+                fence = Some(opening);
+                i = (line_end + 1).min(raw.len());
+                continue;
+            }
+
+            // Skip indentation and (outside code blocks) block-level Markdown markers (`#`, `>`, `- `, `1. `).
             while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
                 i += 1;
             }
-            if i < bytes.len() && bytes[i] == b'#' {
-                while i < bytes.len() && bytes[i] == b'#' {
-                    i += 1;
-                }
-                while i < bytes.len() && bytes[i] == b' ' {
-                    i += 1;
-                }
-            } else if i < bytes.len() && bytes[i] == b'>' {
-                while i < bytes.len() && (bytes[i] == b'>' || bytes[i] == b' ') {
-                    i += 1;
-                }
-            } else if raw[i..].starts_with("- [x] ")
-                || raw[i..].starts_with("- [X] ")
-                || raw[i..].starts_with("- [ ] ")
-            {
-                i += 6;
-            } else if raw[i..].starts_with("- ")
-                || raw[i..].starts_with("* ")
-                || raw[i..].starts_with("+ ")
-            {
-                i += 2;
-            } else {
-                let mut k = i;
-                while k < bytes.len() && bytes[k].is_ascii_digit() {
-                    k += 1;
-                }
-                if k > i
-                    && k + 1 < bytes.len()
-                    && (bytes[k] == b'.' || bytes[k] == b')')
-                    && bytes[k + 1] == b' '
+            if fence.is_none() {
+                if i < bytes.len() && bytes[i] == b'#' {
+                    while i < bytes.len() && bytes[i] == b'#' {
+                        i += 1;
+                    }
+                    while i < bytes.len() && bytes[i] == b' ' {
+                        i += 1;
+                    }
+                } else if i < bytes.len() && bytes[i] == b'>' {
+                    while i < bytes.len() && (bytes[i] == b'>' || bytes[i] == b' ') {
+                        i += 1;
+                    }
+                } else if raw[i..].starts_with("- [x] ")
+                    || raw[i..].starts_with("- [X] ")
+                    || raw[i..].starts_with("- [ ] ")
                 {
-                    i = k + 2;
+                    i += 6;
+                } else if raw[i..].starts_with("- ")
+                    || raw[i..].starts_with("* ")
+                    || raw[i..].starts_with("+ ")
+                {
+                    i += 2;
+                } else {
+                    let mut k = i;
+                    while k < bytes.len() && bytes[k].is_ascii_digit() {
+                        k += 1;
+                    }
+                    if k > i
+                        && k + 1 < bytes.len()
+                        && (bytes[k] == b'.' || bytes[k] == b')')
+                        && bytes[k + 1] == b' '
+                    {
+                        i = k + 2;
+                    }
                 }
             }
             at_line_start = false;
             continue;
         }
 
-        // Unescape `\*`, `\_`, etc. to literal escaped character.
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            let next_str = &raw[i + 1..];
-            if let Some(ch) = next_str.chars().next()
-                && !ch.is_whitespace()
-            {
-                let end = i + 1 + ch.len_utf8();
-                proj.push_char(ch, i, end);
-                prev_ws = false;
-                i = end;
+        if fence.is_none() {
+            // Unescape `\*`, `\_`, etc. to literal escaped character.
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                let next_str = &raw[i + 1..];
+                if let Some(ch) = next_str.chars().next()
+                    && !ch.is_whitespace()
+                {
+                    let end = i + 1 + ch.len_utf8();
+                    proj.push_char(ch, i, end);
+                    prev_ws = false;
+                    i = end;
+                    continue;
+                }
+            }
+
+            // Handle `[label](dest)` and `[label][ref]` links by keeping only `label`.
+            if bytes[i] == b']' && i + 1 < bytes.len() {
+                if bytes[i + 1] == b'('
+                    && let Some(close) = raw[i + 2..].find(')')
+                    && !raw[i + 2..i + 2 + close].contains('\n')
+                {
+                    i = i + 2 + close + 1;
+                    continue;
+                }
+                if bytes[i + 1] == b'['
+                    && let Some(close) = raw[i + 2..].find(']')
+                    && !raw[i + 2..i + 2 + close].contains('\n')
+                {
+                    i = i + 2 + close + 1;
+                    continue;
+                }
+            }
+
+            // Skip image `!` immediately before `[`.
+            if bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+                i += 2;
                 continue;
             }
-        }
 
-        // Handle `[label](dest)` and `[label][ref]` links by keeping only `label`.
-        if bytes[i] == b']' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'('
-                && let Some(close) = raw[i + 2..].find(')')
-                && !raw[i + 2..i + 2 + close].contains('\n')
-            {
-                i = i + 2 + close + 1;
+            if matches!(bytes[i], b'*' | b'_' | b'`' | b'~' | b'[' | b']' | b'|') {
+                // Preserve intra-word underscores like `foo_bar`.
+                if bytes[i] == b'_'
+                    && i > 0
+                    && i + 1 < bytes.len()
+                    && bytes[i - 1].is_ascii_alphanumeric()
+                    && bytes[i + 1].is_ascii_alphanumeric()
+                {
+                    proj.push_char('_', i, i + 1);
+                    prev_ws = false;
+                }
+                i += 1;
                 continue;
             }
-            if bytes[i + 1] == b'['
-                && let Some(close) = raw[i + 2..].find(']')
-                && !raw[i + 2..i + 2 + close].contains('\n')
-            {
-                i = i + 2 + close + 1;
-                continue;
-            }
-        }
-
-        // Skip image `!` immediately before `[`.
-        if bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-            i += 2;
-            continue;
-        }
-
-        if matches!(bytes[i], b'*' | b'_' | b'`' | b'~' | b'[' | b']' | b'|') {
-            // Preserve intra-word underscores like `foo_bar`.
-            if bytes[i] == b'_'
-                && i > 0
-                && i + 1 < bytes.len()
-                && bytes[i - 1].is_ascii_alphanumeric()
-                && bytes[i + 1].is_ascii_alphanumeric()
-            {
-                proj.push_char('_', i, i + 1);
-                prev_ws = false;
-            }
-            i += 1;
-            continue;
         }
 
         let Some(ch) = raw[i..].chars().next() else {
@@ -593,5 +630,17 @@ mod tests {
         assert_eq!(&raw[span2], "No Title Bar**: Clean UI");
         let span3 = map_reader_selection_to_editor(raw, "1. First step", None).unwrap();
         assert_eq!(&raw[span3], "1. First step");
+    }
+
+    #[test]
+    fn preserves_fenced_code_symbols_when_mapping_back() {
+        let raw = "```python\r\n# comment\r\nfor item in arr[0]:\r\n    print(item * 2)\r\n```\r\n";
+        let span = map_reader_selection_to_editor(
+            raw,
+            "# comment\nfor item in arr[0]:\n    print(item * 2)",
+            None,
+        )
+        .unwrap();
+        assert!(raw[span].contains("for item in arr[0]:"));
     }
 }
