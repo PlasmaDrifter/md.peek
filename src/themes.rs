@@ -42,7 +42,6 @@ impl Theme {
         visuals.faint_bg_color = self.surface;
         visuals.extreme_bg_color = self.surface;
         visuals.hyperlink_color = self.accent;
-        visuals.override_text_color = Some(self.text);
         visuals.weak_text_color = Some(self.muted);
         visuals.text_options.font_hinting = true;
 
@@ -70,10 +69,16 @@ impl Theme {
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, self.text);
 
         // egui_commonmark uses `strong_text_color()` (active.fg_stroke) for headings,
-        // bold text, and list markers, so keep it crisp primary text rather than accent blue.
+        // bold text, and list markers. Keep it slightly higher contrast than body text
+        // so **bold** stands out without turning list markers accent-colored.
+        let strong_color = if self.is_dark {
+            Color32::from_rgb(0xf8, 0xfa, 0xfc)
+        } else {
+            Color32::from_rgb(0x0b, 0x0e, 0x14)
+        };
         visuals.widgets.active.bg_fill = self.surface;
         visuals.widgets.active.bg_stroke = Stroke::new(1.5, self.accent);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.5, self.text);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.5, strong_color);
 
         visuals.window_stroke = Stroke::new(1.0, self.border);
         visuals

@@ -1,8 +1,10 @@
 //! Frameless native Rust Markdown reader and split-pane editor.
 
+use std::cell::RefCell;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -13,6 +15,10 @@ use eframe::egui::{
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+
+use crate::markdown::{
+    install_data_svg_loader, preprocess_markdown, render_html_block, render_mermaid_block,
+};
 
 use crate::settings::{
     DEFAULT_SCROLL_LINES, FontStyle, MAX_FONT_SIZE, MAX_SCROLL_LINES, MAX_ZOOM, MIN_FONT_SIZE,
@@ -143,8 +149,10 @@ pub struct MdPeekApp {
     mode: ViewMode,
     current_file: Option<PathBuf>,
     markdown: String,
+    rendered_markdown: String,
     dirty: bool,
     cache: CommonMarkCache,
+    details_cache: Rc<RefCell<CommonMarkCache>>,
     status_msg: Option<(String, Instant)>,
     watcher: Option<RecommendedWatcher>,
     watch_rx: Option<Receiver<PathBuf>>,
@@ -163,15 +171,19 @@ impl MdPeekApp {
         initial_file: Option<PathBuf>,
     ) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        install_data_svg_loader(&cc.egui_ctx);
         install_system_fonts(&cc.egui_ctx);
 
+        let initial_rendered = preprocess_markdown(WELCOME_MARKDOWN, None);
         let mut app = Self {
             settings,
             mode: ViewMode::Read,
             current_file: None,
             markdown: WELCOME_MARKDOWN.to_owned(),
+            rendered_markdown: initial_rendered,
             dirty: false,
             cache: CommonMarkCache::default(),
+            details_cache: Rc::new(RefCell::new(CommonMarkCache::default())),
             status_msg: None,
             watcher: None,
             watch_rx: None,
@@ -187,6 +199,11 @@ impl MdPeekApp {
             app.open_file(&path);
         }
         app
+    }
+
+    fn refresh_rendered_markdown(&mut self) {
+        let doc_dir = self.current_file.as_deref().and_then(Path::parent);
+        self.rendered_markdown = preprocess_markdown(&self.markdown, doc_dir);
     }
 
     fn apply_visuals_and_typography(&mut self, ctx: &egui::Context) {
@@ -280,6 +297,7 @@ impl MdPeekApp {
         if let Ok(text) = fs::read_to_string(&path) {
             self.markdown = text;
             self.dirty = false;
+            self.refresh_rendered_markdown();
         }
     }
 
@@ -291,6 +309,7 @@ impl MdPeekApp {
                 self.dirty = false;
                 self.settings.last_dir = resolved.parent().map(Path::to_path_buf);
                 self.current_file = Some(resolved.clone());
+                self.refresh_rendered_markdown();
                 self.start_watching(&resolved);
                 let _ = save_settings(&self.settings, None);
             }
@@ -317,6 +336,7 @@ impl MdPeekApp {
         self.watch_rx = None;
         self.current_file = None;
         self.markdown.clear();
+        self.rendered_markdown.clear();
         self.dirty = false;
         if self.mode == ViewMode::Read {
             self.mode = ViewMode::Split;
@@ -346,6 +366,7 @@ impl MdPeekApp {
                 self.dirty = false;
                 self.settings.last_dir = resolved.parent().map(Path::to_path_buf);
                 self.current_file = Some(resolved.clone());
+                self.refresh_rendered_markdown();
                 self.start_watching(&resolved);
                 let _ = save_settings(&self.settings, None);
                 let name = resolved
@@ -861,10 +882,27 @@ impl MdPeekApp {
                         bottom: 48,
                     })
                     .show(ui, |ui| {
+                        let doc_dir = self
+                            .current_file
+                            .as_deref()
+                            .and_then(Path::parent)
+                            .map(Path::to_path_buf);
+                        let theme = *get_theme(&self.settings.theme);
+                        let details_cache = Rc::clone(&self.details_cache);
+                        let html_cb = move |ui: &mut egui::Ui, html: &str| {
+                            let mut dc = details_cache.borrow_mut();
+                            render_html_block(ui, html, doc_dir.as_deref(), &mut dc, theme);
+                        };
+                        let mermaid_cb = move |ui: &mut egui::Ui, code: String| {
+                            render_mermaid_block(ui, &code, theme);
+                        };
                         CommonMarkViewer::new()
                             .syntax_theme_dark("base16-eighties.dark")
                             .syntax_theme_light("InspiredGitHub")
-                            .show(ui, &mut self.cache, &self.markdown);
+                            .enable_scroll_to_heading(true)
+                            .render_html_fn(Some(&html_cb))
+                            .render_codeblock_fn("mermaid", Some(&mermaid_cb))
+                            .show(ui, &mut self.cache, &self.rendered_markdown);
                     });
             });
     }
@@ -892,6 +930,7 @@ impl MdPeekApp {
                     .margin(Vec2::new(14.0, 14.0));
                 if ui.add(edit).changed() {
                     self.dirty = true;
+                    self.refresh_rendered_markdown();
                 }
             });
     }
