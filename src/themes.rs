@@ -68,20 +68,29 @@ impl Theme {
         visuals.selection.stroke = Stroke::new(1.0, strong_color);
 
         visuals.widgets.noninteractive.bg_fill = self.surface;
+        visuals.widgets.noninteractive.weak_bg_fill = self.surface;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border);
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text);
 
         visuals.widgets.inactive.bg_fill = self.surface_alt;
+        visuals.widgets.inactive.weak_bg_fill = self.surface_alt;
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, self.border);
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text);
 
         visuals.widgets.hovered.bg_fill = self.surface_alt;
+        visuals.widgets.hovered.weak_bg_fill = self.surface_alt;
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, self.accent);
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, strong_color);
 
-        visuals.widgets.active.bg_fill = self.surface;
+        visuals.widgets.active.bg_fill = self.surface_alt;
+        visuals.widgets.active.weak_bg_fill = self.surface_alt;
         visuals.widgets.active.bg_stroke = Stroke::new(1.5, self.accent);
         visuals.widgets.active.fg_stroke = Stroke::new(1.5, strong_color);
+
+        visuals.widgets.open.bg_fill = self.surface_alt;
+        visuals.widgets.open.weak_bg_fill = self.surface_alt;
+        visuals.widgets.open.bg_stroke = Stroke::new(1.0, self.accent);
+        visuals.widgets.open.fg_stroke = Stroke::new(1.5, strong_color);
 
         visuals.window_stroke = Stroke::new(1.0, self.border);
         visuals
