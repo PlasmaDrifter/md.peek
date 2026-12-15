@@ -397,7 +397,7 @@ fn build_plain_projection(raw: &str) -> PlainProjection {
             continue;
         }
 
-        if matches!(bytes[i], b'*' | b'_' | b'`' | b'~' | b'[' | b']') {
+        if matches!(bytes[i], b'*' | b'_' | b'`' | b'~' | b'[' | b']' | b'|') {
             // Preserve intra-word underscores like `foo_bar`.
             if bytes[i] == b'_'
                 && i > 0

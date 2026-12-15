@@ -27,15 +27,57 @@ pub struct Theme {
     pub selection: Color32,
 }
 
+fn blend_rgb(base: Color32, accent: Color32, factor: f32) -> Color32 {
+    let inv = 1.0 - factor;
+    let r = (f32::from(base.r()) * inv + f32::from(accent.r()) * factor).round() as u8;
+    let g = (f32::from(base.g()) * inv + f32::from(accent.g()) * factor).round() as u8;
+    let b = (f32::from(base.b()) * inv + f32::from(accent.b()) * factor).round() as u8;
+    Color32::from_rgb(r, g, b)
+}
+
+fn srgb_luminance(c: Color32) -> f32 {
+    fn channel(v: u8) -> f32 {
+        let s = f32::from(v) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
+}
+
+fn wcag_contrast(a: Color32, b: Color32) -> f32 {
+    let la = srgb_luminance(a);
+    let lb = srgb_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 impl Theme {
-    /// Background color for cross-pane selection highlights in Split mode.
+    /// Minimum readable contrast ratio preserved when deriving highlight backgrounds.
+    fn min_highlight_contrast(self, base: Color32) -> f32 {
+        (wcag_contrast(self.text, base) * 0.78).clamp(3.0, 4.5)
+    }
+
+    /// Background color for cross-pane selection highlights in Split mode, tuned per theme
+    /// to stand apart from surrounding panels while preserving legible text contrast.
     pub fn cross_highlight_bg(self, base: Color32) -> Color32 {
-        let factor = if self.is_dark { 0.34 } else { 0.26 };
-        let inv = 1.0 - factor;
-        let r = (base.r() as f32 * inv + self.accent.r() as f32 * factor).round() as u8;
-        let g = (base.g() as f32 * inv + self.accent.g() as f32 * factor).round() as u8;
-        let b = (base.b() as f32 * inv + self.accent.b() as f32 * factor).round() as u8;
-        Color32::from_rgb(r, g, b)
+        let min_contrast = self.min_highlight_contrast(base);
+        let tint = if self.is_dark && srgb_luminance(self.accent) > 0.20 {
+            blend_rgb(self.accent, Color32::BLACK, 0.28)
+        } else {
+            self.accent
+        };
+        let mut factor = if self.is_dark { 0.50_f32 } else { 0.36_f32 };
+        while factor >= 0.12 {
+            let candidate = blend_rgb(base, tint, factor);
+            if wcag_contrast(self.text, candidate) >= min_contrast {
+                return candidate;
+            }
+            factor -= 0.04;
+        }
+        blend_rgb(base, tint, 0.12)
     }
 
     /// Convert this theme into an `egui::Visuals` configuration.
@@ -596,5 +638,26 @@ mod tests {
         assert_eq!(read_i16_be(&ttf, 74), Some(1125));
         assert_eq!(read_i16_be(&ttf, 76), Some(-525));
         assert_eq!(read_i16_be(&ttf, 78), Some(0));
+    }
+
+    #[test]
+    fn cross_highlight_maintains_legible_contrast_on_all_themes() {
+        for theme in THEMES {
+            let on_bg = theme.cross_highlight_bg(theme.bg);
+            let on_surface = theme.cross_highlight_bg(theme.surface);
+            assert!(
+                wcag_contrast(theme.text, on_bg) >= theme.min_highlight_contrast(theme.bg) - 0.15,
+                "theme {} bg highlight contrast too low",
+                theme.key
+            );
+            assert!(
+                wcag_contrast(theme.text, on_surface)
+                    >= theme.min_highlight_contrast(theme.surface) - 0.15,
+                "theme {} surface highlight contrast too low",
+                theme.key
+            );
+            assert_ne!(on_bg, theme.bg);
+            assert_ne!(on_surface, theme.surface);
+        }
     }
 }

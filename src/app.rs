@@ -217,6 +217,7 @@ pub struct MdPeekApp {
     prev_label_has_selection: bool,
     editor_selection_raw: Option<Range<usize>>,
     editor_to_reader_highlight: Option<Range<usize>>,
+    pending_scroll_reader_to_highlight: bool,
     reader_to_editor_highlight: Option<Range<usize>>,
     pending_scroll_editor_to_highlight: bool,
     reader_scroll_ratio: f32,
@@ -261,6 +262,7 @@ impl MdPeekApp {
             prev_label_has_selection: false,
             editor_selection_raw: None,
             editor_to_reader_highlight: None,
+            pending_scroll_reader_to_highlight: false,
             reader_to_editor_highlight: None,
             pending_scroll_editor_to_highlight: false,
             reader_scroll_ratio: 0.0,
@@ -382,6 +384,7 @@ impl MdPeekApp {
     fn clear_cross_highlights(&mut self) {
         self.editor_selection_raw = None;
         self.editor_to_reader_highlight = None;
+        self.pending_scroll_reader_to_highlight = false;
         self.reader_to_editor_highlight = None;
         self.pending_scroll_editor_to_highlight = false;
         let reader_id = reader_viewer_id();
@@ -412,6 +415,7 @@ impl MdPeekApp {
 
         if label_has_sel {
             self.editor_to_reader_highlight = None;
+            self.pending_scroll_reader_to_highlight = false;
         }
 
         if let Some(selected_plain) = settled
@@ -419,15 +423,14 @@ impl MdPeekApp {
         {
             self.editor_to_reader_highlight = None;
             self.editor_selection_raw = None;
+            self.pending_scroll_reader_to_highlight = false;
             let mapped = map_reader_selection_to_editor(
                 &self.markdown,
                 &selected_plain,
                 Some(self.reader_scroll_ratio),
             );
-            if mapped != self.reader_to_editor_highlight {
-                self.reader_to_editor_highlight = mapped;
-                self.pending_scroll_editor_to_highlight = self.reader_to_editor_highlight.is_some();
-            }
+            self.reader_to_editor_highlight = mapped;
+            self.pending_scroll_editor_to_highlight = self.reader_to_editor_highlight.is_some();
         } else if self.prev_label_has_selection && !label_has_sel {
             self.reader_to_editor_highlight = None;
             self.pending_scroll_editor_to_highlight = false;
@@ -981,7 +984,6 @@ impl MdPeekApp {
         } else {
             None
         };
-        let mut range_just_updated = false;
 
         {
             let sc = self.cache.search_cache_mut(&reader_id);
@@ -990,7 +992,6 @@ impl MdPeekApp {
                     sc.search_ranges = vec![range.clone()];
                     sc.active_search_range = Some(range.clone());
                     sc.active_match = Some(0);
-                    range_just_updated = true;
                 }
             } else if !sc.search_ranges.is_empty() || sc.active_search_range.is_some() {
                 sc.search_ranges.clear();
@@ -1042,17 +1043,24 @@ impl MdPeekApp {
                     });
             });
 
-        if range_just_updated && !ui.input(|i| i.pointer.any_down()) {
+        if self.pending_scroll_reader_to_highlight
+            && active_range.is_some()
+            && !ui.input(|i| i.pointer.any_down())
+        {
+            self.pending_scroll_reader_to_highlight = false;
             let sc = self.cache.search_cache_mut(&reader_id);
             if let Some(&match_y) = sc.search_match_virtual_ys.first()
                 && match_y.is_finite()
             {
                 let vis_top = sc.last_viewport_top_y;
                 let vis_bottom = vis_top + sc.last_viewport_height;
-                if match_y < vis_top || match_y > vis_bottom {
+                if match_y < vis_top + 8.0 || match_y > vis_bottom - 24.0 {
                     sc.scroll_to_active_search_match();
                     ui.ctx().request_repaint();
                 }
+            } else {
+                sc.scroll_to_active_search_match();
+                ui.ctx().request_repaint();
             }
         }
 
@@ -1153,6 +1161,7 @@ impl MdPeekApp {
                         .translate(output.galley_pos.to_vec2());
                     if !ui.clip_rect().intersects(hl_rect) {
                         ui.scroll_to_rect(hl_rect, Some(Align::Center));
+                        ui.ctx().request_repaint();
                     }
                 }
 
@@ -1180,6 +1189,7 @@ impl MdPeekApp {
                 self.editor_to_reader_highlight = sel_range.and_then(|range| {
                     map_editor_selection_to_rendered(&self.markdown, range, &self.rendered_markdown)
                 });
+                self.pending_scroll_reader_to_highlight = self.editor_to_reader_highlight.is_some();
             }
         }
     }
