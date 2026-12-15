@@ -19,13 +19,14 @@ Benchmarked back-to-back launching against a sample `README.md` file across 3 ru
 ## Features
 
 - **No Title Bar (Frameless UI)**: Clean borderless window with 8 px edge/corner resizing, top-bar dragging, `Alt + Left-Drag` window move, and a toggleable top bar (`Ctrl+B`).
-- **Fast Native Rendering & Syntax Highlighting**: Renders headings, tables, blockquotes, task lists, nested lists, inline/fenced code blocks (`better_syntax_highlighting`), and images/SVGs cleanly with responsive centered layout margins.
+- **Fast Native Rendering & Syntax Highlighting**: Renders headings, tables, blockquotes, GFM alerts, task lists, nested lists, inline/fenced code blocks (`better_syntax_highlighting`), inline/block LaTeX math, Mermaid flowcharts and sequence diagrams, collapsible `<details>` sections, YAML frontmatter summary banners, and local/data-URI images & SVGs with responsive centered margins.
 - **Standard Copy Workflows**: Highlight and copy rendered text (`Ctrl+C`), copy full raw Markdown (`Ctrl+Shift+C` or `Ctrl+Alt+C`), or use the context/options menu.
 - **Typography & Zoom**: Independent zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`, `Ctrl + Mouse Wheel`), base font size (`Ctrl+]` / `Ctrl+[`), and `Sans` / `Serif` / `Mono` system font presets (`Noto` / `Liberation` / `DejaVu` resolved via `fc-match`).
 - **Configurable Scroll Speed**: Adjustable mouse-wheel scroll speed (`1–25` lines, default `6`) under `Options -> Scroll Lines`.
 - **10 Built-In Themes**: 8 dark themes (`Dark`, `Midnight`, `Nord`, `Dracula`, `Tokyo Night`, `Catppuccin Mocha`, `Gruvbox Dark`, `Solarized Dark`) plus `Light` and `Sepia`.
 - **Drag-and-Drop & Live Reload**: Drop `.md` files onto the window to open them, with automatic file watching (`notify`) when modified externally.
-- **Toggleable Built-in Editor**: Switch between `Read`, `Split` (live side-by-side preview with bidirectional selection highlighting), and `Edit Only` (`Ctrl+E`), with a conditional `Save` button that appears in editing modes (`Ctrl+S` / `Ctrl+Shift+S`).
+- **Toggleable Built-in Editor**: Switch between `Read`, `Split` (live side-by-side preview), and `Edit Only` (`Ctrl+E`), with a conditional `Save` button that appears in editing modes (`Ctrl+S` / `Ctrl+Shift+S`).
+- **Bidirectional Selection Sync (`Split` Mode)**: Selecting raw Markdown in the Editor highlights the exact corresponding span live in the Reader, and selecting or copying text in the Reader (including paragraphs, lists, links, tables, and fenced code blocks) highlights the matching Markdown source span in the Editor. Automatically scrolls off-screen matches into view with theme-matched, WCAG-checked highlight contrast.
 - **Persistent Settings**: Saved automatically to `$XDG_CONFIG_HOME/mdpeek/settings.json` (defaults to `~/.config/mdpeek/settings.json`).
 
 ## Screenshots
