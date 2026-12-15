@@ -10,8 +10,8 @@ Because `mdpeek` compiles to a single native binary and renders directly via Ope
 
 | App Stack | First Frame / Window Map (Linux) |
 | :--- | :--- |
-| **`mdpeek` (Rust + `eframe`/`glow`, Wayland)** | **~133 ms** (`132.4–134.5 ms` first frame) |
-| **`mdpeek` (Rust + `eframe`/`glow`, XWayland)** | **~149 ms** (`147.4–164.8 ms` `MapNotify`) |
+| **`mdpeek` (Rust + `eframe`/`glow`, Wayland)** | **~185 ms** (`184.7–187.1 ms` first frame) |
+| **`mdpeek` (Rust + `eframe`/`glow`, XWayland)** | **~208 ms** (`204.0–211.5 ms` `MapNotify`) |
 | Python + `PyQt6` (`QtWebEngineWidgets`) | ~521 ms (`513.9–528.0 ms` first commit) |
 
 Benchmarked back-to-back launching against a sample `README.md` file across 3 runs each.

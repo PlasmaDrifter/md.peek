@@ -301,6 +301,17 @@ impl MdPeekApp {
         }
     }
 
+    fn reset_doc_caches(&mut self) {
+        self.cache = CommonMarkCache::default();
+        *self.details_cache.borrow_mut() = CommonMarkCache::default();
+    }
+
+    fn apply_and_save_style(&mut self) {
+        self.settings.normalize();
+        self.style_dirty = true;
+        let _ = save_settings(&self.settings, None);
+    }
+
     fn open_file(&mut self, path: &Path) {
         let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         match fs::read_to_string(&resolved) {
@@ -309,6 +320,7 @@ impl MdPeekApp {
                 self.dirty = false;
                 self.settings.last_dir = resolved.parent().map(Path::to_path_buf);
                 self.current_file = Some(resolved.clone());
+                self.reset_doc_caches();
                 self.refresh_rendered_markdown();
                 self.start_watching(&resolved);
                 let _ = save_settings(&self.settings, None);
@@ -338,6 +350,7 @@ impl MdPeekApp {
         self.markdown.clear();
         self.rendered_markdown.clear();
         self.dirty = false;
+        self.reset_doc_caches();
         if self.mode == ViewMode::Read {
             self.mode = ViewMode::Split;
         }
@@ -383,9 +396,7 @@ impl MdPeekApp {
 
     fn adjust_zoom(&mut self, delta: f32) {
         self.settings.zoom_factor = (self.settings.zoom_factor + delta).clamp(MIN_ZOOM, MAX_ZOOM);
-        self.settings.normalize();
-        self.style_dirty = true;
-        let _ = save_settings(&self.settings, None);
+        self.apply_and_save_style();
         self.flash_status(format!(
             "Zoom {}%",
             (self.settings.zoom_factor * 100.0).round()
@@ -394,32 +405,26 @@ impl MdPeekApp {
 
     fn reset_zoom(&mut self) {
         self.settings.zoom_factor = 1.0;
-        self.style_dirty = true;
-        let _ = save_settings(&self.settings, None);
+        self.apply_and_save_style();
         self.flash_status("Zoom 100%");
     }
 
     fn adjust_font_size(&mut self, delta: f32) {
         self.settings.font_size =
             (self.settings.font_size + delta).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
-        self.settings.normalize();
-        self.style_dirty = true;
-        let _ = save_settings(&self.settings, None);
+        self.apply_and_save_style();
         self.flash_status(format!("Font {}px", self.settings.font_size.round()));
     }
 
     fn set_scroll_lines(&mut self, lines: u32) {
         self.settings.scroll_lines = lines.clamp(MIN_SCROLL_LINES, MAX_SCROLL_LINES);
-        self.style_dirty = true;
-        let _ = save_settings(&self.settings, None);
+        self.apply_and_save_style();
         self.flash_status(format!("Scroll {} lines", self.settings.scroll_lines));
     }
 
     fn set_theme(&mut self, key: &str) {
         self.settings.theme = key.to_owned();
-        self.settings.normalize();
-        self.style_dirty = true;
-        let _ = save_settings(&self.settings, None);
+        self.apply_and_save_style();
     }
 
     fn cycle_theme(&mut self) {
@@ -552,26 +557,15 @@ impl MdPeekApp {
         ui.separator();
 
         ui.menu_button("Mode", |ui| {
-            if ui
-                .selectable_label(self.mode == ViewMode::Read, "Read Mode")
-                .clicked()
-            {
-                self.mode = ViewMode::Read;
-                ui.close();
-            }
-            if ui
-                .selectable_label(self.mode == ViewMode::Split, "Split (Editor + Preview)")
-                .clicked()
-            {
-                self.mode = ViewMode::Split;
-                ui.close();
-            }
-            if ui
-                .selectable_label(self.mode == ViewMode::Edit, "Edit Only")
-                .clicked()
-            {
-                self.mode = ViewMode::Edit;
-                ui.close();
+            for (mode, label) in [
+                (ViewMode::Read, "Read Mode"),
+                (ViewMode::Split, "Split (Editor + Preview)"),
+                (ViewMode::Edit, "Edit Only"),
+            ] {
+                if ui.selectable_label(self.mode == mode, label).clicked() {
+                    self.mode = mode;
+                    ui.close();
+                }
             }
         });
 
@@ -619,40 +613,26 @@ impl MdPeekApp {
                 }
                 if ui.button("Reset (16px)").clicked() {
                     self.settings.font_size = 16.0;
-                    self.style_dirty = true;
-                    let _ = save_settings(&self.settings, None);
+                    self.apply_and_save_style();
                     ui.close();
                 }
             },
         );
 
         ui.menu_button("Font Style", |ui| {
-            if ui
-                .selectable_label(self.settings.font_style == FontStyle::Sans, "Sans-serif")
-                .clicked()
-            {
-                self.settings.font_style = FontStyle::Sans;
-                self.style_dirty = true;
-                let _ = save_settings(&self.settings, None);
-                ui.close();
-            }
-            if ui
-                .selectable_label(self.settings.font_style == FontStyle::Serif, "Serif")
-                .clicked()
-            {
-                self.settings.font_style = FontStyle::Serif;
-                self.style_dirty = true;
-                let _ = save_settings(&self.settings, None);
-                ui.close();
-            }
-            if ui
-                .selectable_label(self.settings.font_style == FontStyle::Mono, "Monospace")
-                .clicked()
-            {
-                self.settings.font_style = FontStyle::Mono;
-                self.style_dirty = true;
-                let _ = save_settings(&self.settings, None);
-                ui.close();
+            for (style, label) in [
+                (FontStyle::Sans, "Sans-serif"),
+                (FontStyle::Serif, "Serif"),
+                (FontStyle::Mono, "Monospace"),
+            ] {
+                if ui
+                    .selectable_label(self.settings.font_style == style, label)
+                    .clicked()
+                {
+                    self.settings.font_style = style;
+                    self.apply_and_save_style();
+                    ui.close();
+                }
             }
         });
 
@@ -959,6 +939,16 @@ impl eframe::App for MdPeekApp {
             self.draw_top_bar(ui, edge_resizing);
         }
 
+        let content_rect = ctx.content_rect();
+        if content_rect.width() > 480.0
+            && content_rect.height() > 360.0
+            && !self.maximized
+            && !self.fullscreen
+        {
+            self.settings.window_width = content_rect.width();
+            self.settings.window_height = content_rect.height();
+        }
+
         let theme = *get_theme(&self.settings.theme);
         egui::CentralPanel::default()
             .frame(
@@ -966,36 +956,28 @@ impl eframe::App for MdPeekApp {
                     .fill(theme.bg)
                     .stroke(Stroke::new(1.0, theme.border)),
             )
-            .show(ui, |ui| {
-                let rect = ui.max_rect();
-                if rect.width() > 480.0 && rect.height() > 360.0 && !self.maximized {
-                    self.settings.window_width = rect.width();
-                    self.settings.window_height = rect.height();
+            .show(ui, |ui| match self.mode {
+                ViewMode::Read => {
+                    self.draw_reader_pane(ui, theme.bg);
                 }
-
-                match self.mode {
-                    ViewMode::Read => {
-                        self.draw_reader_pane(ui, theme.bg);
-                    }
-                    ViewMode::Edit => {
-                        self.draw_editor_pane(ui, theme.surface, theme.text);
-                    }
-                    ViewMode::Split => {
-                        let default_w = (ui.available_width() * 0.5).max(240.0);
-                        egui::Panel::left("mdpeek_split_editor")
-                            .resizable(true)
-                            .default_size(default_w)
-                            .size_range(220.0..=(ui.available_width() - 220.0).max(240.0))
-                            .frame(
-                                egui::Frame::new()
-                                    .fill(theme.surface)
-                                    .stroke(Stroke::new(1.0, theme.border)),
-                            )
-                            .show(ui, |ui| {
-                                self.draw_editor_pane(ui, theme.surface, theme.text);
-                            });
-                        self.draw_reader_pane(ui, theme.bg);
-                    }
+                ViewMode::Edit => {
+                    self.draw_editor_pane(ui, theme.surface, theme.text);
+                }
+                ViewMode::Split => {
+                    let default_w = (ui.available_width() * 0.5).max(240.0);
+                    egui::Panel::left("mdpeek_split_editor")
+                        .resizable(true)
+                        .default_size(default_w)
+                        .size_range(220.0..=(ui.available_width() - 220.0).max(240.0))
+                        .frame(
+                            egui::Frame::new()
+                                .fill(theme.surface)
+                                .stroke(Stroke::new(1.0, theme.border)),
+                        )
+                        .show(ui, |ui| {
+                            self.draw_editor_pane(ui, theme.surface, theme.text);
+                        });
+                    self.draw_reader_pane(ui, theme.bg);
                 }
             });
     }

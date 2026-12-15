@@ -301,6 +301,30 @@ fn write_i16_be(data: &mut [u8], offset: usize, value: i16) {
     }
 }
 
+fn adjust_vertical_metrics(
+    data: &mut [u8],
+    asc_off: usize,
+    desc_off: usize,
+    gap_off: usize,
+    target_total: i32,
+) {
+    let Some(asc) = read_i16_be(data, asc_off) else {
+        return;
+    };
+    let Some(desc) = read_i16_be(data, desc_off) else {
+        return;
+    };
+    let current = i32::from(asc) - i32::from(desc);
+    let extra = (target_total - current).max(0);
+    let top_pad = extra / 2;
+    let bot_pad = extra - top_pad;
+    let new_asc = (i32::from(asc) + top_pad).min(i32::from(i16::MAX)) as i16;
+    let new_desc = (i32::from(desc) - bot_pad).max(i32::from(i16::MIN)) as i16;
+    write_i16_be(data, asc_off, new_asc);
+    write_i16_be(data, desc_off, new_desc);
+    write_i16_be(data, gap_off, 0);
+}
+
 /// Adjust SFNT vertical metrics in memory so epaint renders text at `target_ratio`
 /// (e.g. `1.62` matching CSS `line-height`), splitting extra space symmetrically
 /// between ascender and descender so centered markers (bullets, numbers) align.
@@ -321,44 +345,26 @@ pub fn apply_line_height_to_ttf(data: &mut [u8], target_ratio: f32) {
 
     if let Some((os2_off, os2_len)) = find_sfnt_table(data, b"OS/2")
         && os2_len >= 74
-        && let (Some(fs_sel), Some(typo_asc), Some(typo_desc)) = (
-            read_u16_be(data, os2_off + 62),
-            read_i16_be(data, os2_off + 68),
-            read_i16_be(data, os2_off + 70),
-        )
-        && (fs_sel & 0x0080) != 0
+        && read_u16_be(data, os2_off + 62).is_some_and(|fs_sel| (fs_sel & 0x0080) != 0)
     {
-        let current = i32::from(typo_asc) - i32::from(typo_desc);
-        let extra = (target_total - current).max(0);
-        let top_pad = extra / 2;
-        let bot_pad = extra - top_pad;
-        let new_asc = (i32::from(typo_asc) + top_pad).min(i32::from(i16::MAX)) as i16;
-        let new_desc = (i32::from(typo_desc) - bot_pad).max(i32::from(i16::MIN)) as i16;
-        write_i16_be(data, os2_off + 68, new_asc);
-        write_i16_be(data, os2_off + 70, new_desc);
-        write_i16_be(data, os2_off + 72, 0);
+        adjust_vertical_metrics(data, os2_off + 68, os2_off + 70, os2_off + 72, target_total);
     }
 
     if let Some((hhea_off, hhea_len)) = find_sfnt_table(data, b"hhea")
         && hhea_len >= 10
-        && let (Some(asc), Some(desc)) = (
-            read_i16_be(data, hhea_off + 4),
-            read_i16_be(data, hhea_off + 6),
-        )
     {
-        let current = i32::from(asc) - i32::from(desc);
-        let extra = (target_total - current).max(0);
-        let top_pad = extra / 2;
-        let bot_pad = extra - top_pad;
-        let new_asc = (i32::from(asc) + top_pad).min(i32::from(i16::MAX)) as i16;
-        let new_desc = (i32::from(desc) - bot_pad).max(i32::from(i16::MIN)) as i16;
-        write_i16_be(data, hhea_off + 4, new_asc);
-        write_i16_be(data, hhea_off + 6, new_desc);
-        write_i16_be(data, hhea_off + 8, 0);
+        adjust_vertical_metrics(data, hhea_off + 4, hhea_off + 6, hhea_off + 8, target_total);
     }
 }
 
-fn resolve_system_font(pattern: &str, fallbacks: &[&str]) -> Option<Vec<u8>> {
+/// Load a system font cleanly by checking common distro paths first to avoid slow `fc-match`
+/// subprocesses on startup, falling back to `fc-match` only when none match.
+fn resolve_system_font(pattern: &str, fast_paths: &[&str]) -> Option<Vec<u8>> {
+    for path in fast_paths {
+        if let Ok(bytes) = fs::read(path) {
+            return Some(bytes);
+        }
+    }
     if let Ok(output) = Command::new("fc-match")
         .args(["-f", "%{file}", pattern])
         .output()
@@ -371,32 +377,55 @@ fn resolve_system_font(pattern: &str, fallbacks: &[&str]) -> Option<Vec<u8>> {
             return Some(bytes);
         }
     }
-    for path in fallbacks {
-        if let Ok(bytes) = fs::read(path) {
-            return Some(bytes);
-        }
-    }
     None
+}
+
+fn register_named_family(
+    fonts: &mut FontDefinitions,
+    font_key: &str,
+    family_name: &str,
+    bytes: Vec<u8>,
+) {
+    fonts
+        .font_data
+        .insert(font_key.to_owned(), Arc::new(FontData::from_owned(bytes)));
+    let mut chain = vec![font_key.to_owned()];
+    if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+        chain.extend(prop.iter().cloned());
+    }
+    fonts
+        .families
+        .insert(FontFamily::Name(family_name.into()), chain);
+}
+
+/// Remove redundant bundled fonts (`Ubuntu-Light`, `Hack`, `NotoEmoji-Regular`) once matching
+/// system fonts are loaded, keeping `egui-icons` and `emoji-icon-font` for UI/copy glyphs.
+fn drop_unused_builtins(fonts: &mut FontDefinitions, names: &[&str]) {
+    for &name in names {
+        fonts.font_data.remove(name);
+    }
+    for chain in fonts.families.values_mut() {
+        chain.retain(|entry| !names.contains(&entry.as_str()));
+    }
 }
 
 /// Install crisp system sans, bold heading, serif, and monospace fonts into `egui`.
 pub fn install_system_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
+    let mut loaded_sans = false;
+    let mut loaded_mono = false;
 
     if let Some(bytes) = resolve_system_font(
         "sans",
         &[
             "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
             "/usr/share/fonts/TTF/DejaVuSans.ttf",
         ],
     ) {
+        loaded_sans = true;
         let ui_bytes = bytes.clone();
-        fonts.font_data.insert(
-            "sys_ui".to_owned(),
-            Arc::new(FontData::from_owned(ui_bytes)),
-        );
-
         let mut body_bytes = bytes;
         apply_line_height_to_ttf(&mut body_bytes, 1.62);
         fonts.font_data.insert(
@@ -409,13 +438,8 @@ pub fn install_system_fonts(ctx: &egui::Context) {
             .or_default()
             .insert(0, "sys_sans".to_owned());
 
-        let mut ui_list = vec!["sys_ui".to_owned()];
-        if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
-            ui_list.extend(prop.iter().cloned());
-        }
-        fonts
-            .families
-            .insert(FontFamily::Name("Ui".into()), ui_list);
+        // Register UI font after Proportional fallbacks (sans emoji icons) so buttons keep normal line height.
+        register_named_family(&mut fonts, "sys_ui", "Ui", ui_bytes);
     } else if let Some(prop) = fonts.families.get(&FontFamily::Proportional).cloned() {
         fonts.families.insert(FontFamily::Name("Ui".into()), prop);
     }
@@ -425,21 +449,12 @@ pub fn install_system_fonts(ctx: &egui::Context) {
         &[
             "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
             "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
         ],
     ) {
         apply_line_height_to_ttf(&mut bytes, 1.45);
-        fonts.font_data.insert(
-            "sys_heading".to_owned(),
-            Arc::new(FontData::from_owned(bytes)),
-        );
-        let mut heading_list = vec!["sys_heading".to_owned()];
-        if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
-            heading_list.extend(prop.iter().cloned());
-        }
-        fonts
-            .families
-            .insert(FontFamily::Name("Heading".into()), heading_list);
+        register_named_family(&mut fonts, "sys_heading", "Heading", bytes);
     }
 
     if let Some(mut bytes) = resolve_system_font(
@@ -447,21 +462,12 @@ pub fn install_system_fonts(ctx: &egui::Context) {
         &[
             "/usr/share/fonts/google-noto/NotoSerif-Regular.ttf",
             "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
             "/usr/share/fonts/TTF/DejaVuSerif.ttf",
         ],
     ) {
         apply_line_height_to_ttf(&mut bytes, 1.62);
-        fonts.font_data.insert(
-            "sys_serif".to_owned(),
-            Arc::new(FontData::from_owned(bytes)),
-        );
-        let mut serif_list = vec!["sys_serif".to_owned()];
-        if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
-            serif_list.extend(prop.iter().cloned());
-        }
-        fonts
-            .families
-            .insert(FontFamily::Name("Serif".into()), serif_list);
+        register_named_family(&mut fonts, "sys_serif", "Serif", bytes);
     }
 
     if let Some(mut bytes) = resolve_system_font(
@@ -469,9 +475,11 @@ pub fn install_system_fonts(ctx: &egui::Context) {
         &[
             "/usr/share/fonts/google-noto/NotoSansMono-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
             "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
         ],
     ) {
+        loaded_mono = true;
         apply_line_height_to_ttf(&mut bytes, 1.48);
         fonts
             .font_data
@@ -481,6 +489,11 @@ pub fn install_system_fonts(ctx: &egui::Context) {
             .entry(FontFamily::Monospace)
             .or_default()
             .insert(0, "sys_mono".to_owned());
+    }
+
+    drop_unused_builtins(&mut fonts, &["NotoEmoji-Regular"]);
+    if loaded_sans && loaded_mono {
+        drop_unused_builtins(&mut fonts, &["Ubuntu-Light", "Hack"]);
     }
 
     ctx.set_fonts(fonts);

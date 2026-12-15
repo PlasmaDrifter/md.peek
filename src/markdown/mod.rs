@@ -1,0 +1,115 @@
+//! Markdown preprocessing, inline SVG data-URI loading, HTML block rendering, and Mermaid diagrams.
+
+mod html;
+mod mermaid;
+mod preprocess;
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use eframe::egui;
+use eframe::egui::load::{Bytes, BytesLoadResult, BytesLoader, BytesPoll, LoadError};
+
+pub use html::render_html_block;
+pub use mermaid::render_mermaid_block;
+pub use preprocess::preprocess_markdown;
+
+fn data_svg_store() -> &'static Mutex<HashMap<String, Arc<[u8]>>> {
+    static STORE: OnceLock<Mutex<HashMap<String, Arc<[u8]>>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct DataSvgBytesLoader;
+
+impl DataSvgBytesLoader {
+    const ID: &'static str = "mdpeek::DataSvgBytesLoader";
+}
+
+impl BytesLoader for DataSvgBytesLoader {
+    fn id(&self) -> &str {
+        Self::ID
+    }
+
+    fn load(&self, _ctx: &egui::Context, uri: &str) -> BytesLoadResult {
+        if !uri.starts_with("mdpeek-data://") {
+            return Err(LoadError::NotSupported);
+        }
+        let guard = data_svg_store()
+            .lock()
+            .map_err(|_| LoadError::Loading("Data SVG store lock poisoned".to_owned()))?;
+        if let Some(bytes) = guard.get(uri) {
+            Ok(BytesPoll::Ready {
+                size: None,
+                bytes: Bytes::Shared(Arc::clone(bytes)),
+                mime: Some("image/svg+xml".to_owned()),
+            })
+        } else {
+            Err(LoadError::Loading("Missing inline SVG payload".to_owned()))
+        }
+    }
+
+    fn forget(&self, uri: &str) {
+        if let Ok(mut guard) = data_svg_store().lock() {
+            guard.remove(uri);
+        }
+    }
+
+    fn forget_all(&self) {
+        if let Ok(mut guard) = data_svg_store().lock() {
+            guard.clear();
+        }
+    }
+
+    fn byte_size(&self) -> usize {
+        data_svg_store()
+            .lock()
+            .map(|guard| guard.values().map(|b| b.len()).sum())
+            .unwrap_or(0)
+    }
+}
+
+/// Register the `mdpeek-data://*.svg` loader so inline UTF-8 SVG data URIs render via `SvgLoader`.
+pub fn install_data_svg_loader(ctx: &egui::Context) {
+    if !ctx.is_loader_installed(DataSvgBytesLoader::ID) {
+        ctx.add_bytes_loader(Arc::new(DataSvgBytesLoader));
+    }
+}
+
+fn decode_percent_utf8(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+pub(crate) fn register_data_svg(payload: &str) -> String {
+    let decoded = decode_percent_utf8(payload);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    decoded.hash(&mut hasher);
+    let uri = format!("mdpeek-data://svg_{:x}.svg", hasher.finish());
+    if let Ok(mut guard) = data_svg_store().lock() {
+        guard.insert(uri.clone(), Arc::from(decoded));
+    }
+    uri
+}
+
+/// Retain only SVG payloads referenced by the current document to prevent unbounded cache growth.
+pub(crate) fn prune_data_svgs(active: &HashSet<String>) {
+    if let Ok(mut guard) = data_svg_store().lock() {
+        guard.retain(|k, _| active.contains(k));
+    }
+}
