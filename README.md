@@ -30,17 +30,21 @@ Benchmarked back-to-back launching against a sample `README.md` file across 3 ru
 
 ## Screenshots
 
-### Dark Theme (Default — Images, SVGs & Inline Data URIs)
+### Gruvbox Dark — Frontmatter, Headings & Typography
 
-![mdpeek Dark Theme](assets/screenshots/theme-dark.png)
+![mdpeek Gruvbox Dark Typography](assets/screenshots/gruvbox-typography.jpg)
 
-### Gruvbox Dark Theme (Local PNG & SVG Rendering)
+### Gruvbox Dark — Links, Nested Lists & Task Lists
 
-![mdpeek Gruvbox Dark Theme](assets/screenshots/theme-gruvbox-dark.png)
+![mdpeek Gruvbox Dark Lists](assets/screenshots/gruvbox-lists.jpg)
 
-### Split Editor + Live Preview
+### Nord — Alerts & Syntax-Highlighted Code Blocks
 
-![mdpeek Split Editor](assets/screenshots/editor-split.png)
+![mdpeek Nord Code and Alerts](assets/screenshots/nord-code-alerts.jpg)
+
+### Dracula — Tables, LaTeX Math & Mermaid Diagrams
+
+![mdpeek Dracula Tables Math Mermaid](assets/screenshots/dracula-tables-math-mermaid.jpg)
 
 ## Display Backend Note (XWayland vs. Native Wayland)
 
