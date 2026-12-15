@@ -18,7 +18,6 @@ Benchmarked back-to-back launching against a sample `README.md` file across 3 ru
 
 ## Features
 
-- **No Title Bar (Frameless UI)**: Clean borderless window with 8 px edge/corner resizing, top-bar dragging, `Alt + Left-Drag` window move, and a toggleable top bar (`Ctrl+B`).
 - **Fast Native Rendering & Syntax Highlighting**: Renders headings, tables, blockquotes, GFM alerts, task lists, nested lists, inline/fenced code blocks (`better_syntax_highlighting`), inline/block LaTeX math, Mermaid flowcharts and sequence diagrams, collapsible `<details>` sections, YAML frontmatter summary banners, and local/data-URI images & SVGs with responsive centered margins.
 - **Standard Copy Workflows**: Highlight and copy rendered text (`Ctrl+C`), copy full raw Markdown (`Ctrl+Shift+C` or `Ctrl+Alt+C`), or use the context/options menu.
 - **Typography & Zoom**: Independent zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`, `Ctrl + Mouse Wheel`), base font size (`Ctrl+]` / `Ctrl+[`), and `Sans` / `Serif` / `Mono` system font presets (`Noto` / `Liberation` / `DejaVu` resolved via `fc-match`).
