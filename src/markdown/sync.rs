@@ -128,20 +128,42 @@ pub fn map_reader_selection_to_editor(
     }
 
     // 2. Projection matching across Markdown delimiters (`**`, `*`, `` ` ``, `[label](url)`,
-    // headings, blockquotes, and soft-break whitespace).
+    // headings, blockquotes, and soft-break whitespace), plus rendered bullet/number stripping.
     let projection = build_plain_projection(raw);
-    let collapsed_query = collapse_whitespace(&normalized);
+    let cleaned_query = strip_rendered_list_markers(&normalized);
+    let collapsed_query = collapse_whitespace(&cleaned_query);
     if collapsed_query.is_empty() {
         return None;
     }
 
+    if let Some(found) = match_projection(&projection, &collapsed_query, raw.len(), approx_ratio) {
+        return Some(found);
+    }
+
+    // 3. Punctuation-space normalized fallback: `egui`'s LabelSelectionState inserts spaces
+    // between adjacent Labels when punctuation like `(`, `/`, `+`, or `-` precedes non-punctuation
+    // (e.g. `toolchain (cargo)` copied as `toolchain ( cargo`).
+    let compact_proj = strip_punct_adjacent_spaces(&projection);
+    let compact_query = collapse_punct_adjacent_spaces(&collapsed_query);
+    match_projection(&compact_proj, &compact_query, raw.len(), approx_ratio)
+}
+
+fn match_projection(
+    projection: &PlainProjection,
+    query: &str,
+    raw_len: usize,
+    approx_ratio: f64,
+) -> Option<Range<usize>> {
+    if query.is_empty() {
+        return None;
+    }
     let mut best: Option<(f64, Range<usize>)> = None;
-    for (p_start, _) in projection.text.match_indices(&collapsed_query) {
-        let p_end = p_start + collapsed_query.len();
+    for (p_start, _) in projection.text.match_indices(query) {
+        let p_end = p_start + query.len();
         let Some(mapped) = projection.raw_span_for(p_start..p_end) else {
             continue;
         };
-        let ratio = mapped.start as f64 / raw.len().max(1) as f64;
+        let ratio = mapped.start as f64 / raw_len.max(1) as f64;
         let dist = (ratio - approx_ratio).abs();
         if best.as_ref().is_none_or(|(b_dist, _)| dist < *b_dist) {
             best = Some((dist, mapped));
@@ -253,6 +275,80 @@ fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
         idx += 1;
     }
     idx
+}
+
+fn strip_rendered_list_markers(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for (idx, line) in input.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let mut s = line.trim_start();
+        for prefix in ["• ", "◦ ", "▪ ", "☐ ", "☑ ", "✓ "] {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                s = rest.trim_start();
+            }
+        }
+        let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digits > 0
+            && s.as_bytes()
+                .get(digits)
+                .is_some_and(|b| *b == b'.' || *b == b')')
+            && s.as_bytes().get(digits + 1) == Some(&b' ')
+        {
+            s = &s[digits + 2..];
+        }
+        out.push_str(s);
+    }
+    out
+}
+
+fn is_space_elidable_punct(ch: char) -> bool {
+    matches!(
+        ch,
+        '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | '/' | '-' | '+' | ':' | ',' | '.'
+    )
+}
+
+fn collapse_punct_adjacent_spaces(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == ' ' {
+            let prev_punct = i > 0 && is_space_elidable_punct(chars[i - 1]);
+            let next_punct = i + 1 < chars.len() && is_space_elidable_punct(chars[i + 1]);
+            if prev_punct || next_punct {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn strip_punct_adjacent_spaces(proj: &PlainProjection) -> PlainProjection {
+    let mut out = PlainProjection {
+        text: String::with_capacity(proj.text.len()),
+        byte_starts: Vec::with_capacity(proj.byte_starts.len()),
+        byte_ends: Vec::with_capacity(proj.byte_ends.len()),
+    };
+    let mut entries: Vec<(char, usize, usize)> = Vec::new();
+    for (idx, ch) in proj.text.char_indices() {
+        if let (Some(&rs), Some(&re)) = (proj.byte_starts.get(idx), proj.byte_ends.get(idx)) {
+            entries.push((ch, rs, re));
+        }
+    }
+    for (i, &(ch, rs, re)) in entries.iter().enumerate() {
+        if ch == ' ' {
+            let prev_punct = i > 0 && is_space_elidable_punct(entries[i - 1].0);
+            let next_punct = i + 1 < entries.len() && is_space_elidable_punct(entries[i + 1].0);
+            if prev_punct || next_punct {
+                continue;
+            }
+        }
+        out.push_char(ch, rs, re);
+    }
+    out
 }
 
 fn collapse_whitespace(input: &str) -> String {
@@ -483,5 +579,19 @@ mod tests {
         assert_eq!(&raw[span1], "bold text**, *italic");
         let span2 = map_reader_selection_to_editor(raw, "a link in foo_bar", None).unwrap();
         assert!(raw[span2.clone()].contains("a link") && raw[span2].contains("foo_bar"));
+    }
+
+    #[test]
+    fn maps_reader_selection_across_egui_label_gaps_and_bullets() {
+        let raw =
+            "Requires a Rust toolchain (`cargo`):\n\n- **No Title Bar**: Clean UI\n1. First step";
+        let span1 =
+            map_reader_selection_to_editor(raw, "Requires a Rust toolchain ( cargo):", None)
+                .unwrap();
+        assert_eq!(&raw[span1], "Requires a Rust toolchain (`cargo`):");
+        let span2 = map_reader_selection_to_editor(raw, "• No Title Bar: Clean UI", None).unwrap();
+        assert_eq!(&raw[span2], "No Title Bar**: Clean UI");
+        let span3 = map_reader_selection_to_editor(raw, "1. First step", None).unwrap();
+        assert_eq!(&raw[span3], "1. First step");
     }
 }

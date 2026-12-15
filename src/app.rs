@@ -39,7 +39,8 @@ fn reader_viewer_id() -> egui::Id {
 
 #[derive(Default)]
 struct ReaderSelectionBridge {
-    settled_text: Option<String>,
+    editor_widget_id: Option<egui::Id>,
+    settled_selection: Option<(String, bool)>,
 }
 
 struct ReaderSelectionPlugin {
@@ -58,10 +59,19 @@ impl egui::Plugin for ReaderSelectionPlugin {
     }
 
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let focused_id = ctx.memory(|m| m.focused());
         let has_label_sel = ctx.plugin::<LabelSelectionState>().lock().has_selection();
-        if !has_label_sel {
+        let editor_focused = self
+            .bridge
+            .lock()
+            .ok()
+            .and_then(|b| b.editor_widget_id)
+            .is_some_and(|eid| focused_id == Some(eid));
+
+        if editor_focused && !has_label_sel {
             return;
         }
+
         let mut selected = None;
         for cmd in &output.platform_output.commands {
             match cmd {
@@ -74,7 +84,7 @@ impl egui::Plugin for ReaderSelectionPlugin {
         if let Some(text) = selected
             && let Ok(mut bridge) = self.bridge.lock()
         {
-            bridge.settled_text = Some(text);
+            bridge.settled_selection = Some((text, has_label_sel));
             ctx.request_repaint();
         }
     }
@@ -215,6 +225,7 @@ pub struct MdPeekApp {
     did_show: bool,
     reader_selection_bridge: Arc<Mutex<ReaderSelectionBridge>>,
     prev_label_has_selection: bool,
+    reader_highlight_from_label: bool,
     editor_selection_raw: Option<Range<usize>>,
     editor_to_reader_highlight: Option<Range<usize>>,
     pending_scroll_reader_to_highlight: bool,
@@ -260,6 +271,7 @@ impl MdPeekApp {
             did_show: false,
             reader_selection_bridge,
             prev_label_has_selection: false,
+            reader_highlight_from_label: false,
             editor_selection_raw: None,
             editor_to_reader_highlight: None,
             pending_scroll_reader_to_highlight: false,
@@ -399,7 +411,7 @@ impl MdPeekApp {
             .reader_selection_bridge
             .lock()
             .ok()
-            .and_then(|mut b| b.settled_text.take());
+            .and_then(|mut b| b.settled_selection.take());
 
         if self.mode != ViewMode::Split {
             if self.editor_to_reader_highlight.is_some()
@@ -408,6 +420,7 @@ impl MdPeekApp {
                 self.clear_cross_highlights();
             }
             self.prev_label_has_selection = false;
+            self.reader_highlight_from_label = false;
             return;
         }
 
@@ -418,9 +431,7 @@ impl MdPeekApp {
             self.pending_scroll_reader_to_highlight = false;
         }
 
-        if let Some(selected_plain) = settled
-            && label_has_sel
-        {
+        if let Some((selected_plain, from_label)) = settled {
             self.editor_to_reader_highlight = None;
             self.editor_selection_raw = None;
             self.pending_scroll_reader_to_highlight = false;
@@ -430,9 +441,14 @@ impl MdPeekApp {
                 Some(self.reader_scroll_ratio),
             );
             self.reader_to_editor_highlight = mapped;
+            self.reader_highlight_from_label = from_label;
             self.pending_scroll_editor_to_highlight = self.reader_to_editor_highlight.is_some();
-        } else if self.prev_label_has_selection && !label_has_sel {
+        } else if self.reader_highlight_from_label
+            && self.prev_label_has_selection
+            && !label_has_sel
+        {
             self.reader_to_editor_highlight = None;
+            self.reader_highlight_from_label = false;
             self.pending_scroll_editor_to_highlight = false;
         }
 
@@ -1146,6 +1162,9 @@ impl MdPeekApp {
 
                 let output = edit.show(ui);
                 text_changed = output.response.changed();
+                if let Ok(mut bridge) = self.reader_selection_bridge.lock() {
+                    bridge.editor_widget_id = Some(output.response.id);
+                }
 
                 if scroll_to_hl && let Some(ref hl) = reader_hl {
                     let start_char = self.markdown[..hl.start].chars().count();
@@ -1159,7 +1178,7 @@ impl MdPeekApp {
                     let hl_rect = start_rect
                         .union(end_rect)
                         .translate(output.galley_pos.to_vec2());
-                    if !ui.clip_rect().intersects(hl_rect) {
+                    if !ui.clip_rect().contains_rect(hl_rect) {
                         ui.scroll_to_rect(hl_rect, Some(Align::Center));
                         ui.ctx().request_repaint();
                     }
@@ -1178,11 +1197,13 @@ impl MdPeekApp {
             self.dirty = true;
             self.refresh_rendered_markdown();
             self.reader_to_editor_highlight = None;
+            self.reader_highlight_from_label = false;
         }
 
         if let Some(sel_range) = new_editor_sel {
             if sel_range.is_some() {
                 self.reader_to_editor_highlight = None;
+                self.reader_highlight_from_label = false;
             }
             if text_changed || sel_range != self.editor_selection_raw {
                 self.editor_selection_raw = sel_range.clone();
