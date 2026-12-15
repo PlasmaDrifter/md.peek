@@ -46,6 +46,10 @@ Benchmarked back-to-back launching against a sample `README.md` file across 3 ru
 
 ![mdpeek Dracula Tables Math Mermaid](assets/screenshots/dracula-tables-math-mermaid.jpg)
 
+### Gruvbox Dark — Split Editor + Live Preview
+
+![mdpeek Gruvbox Dark Split Editor](assets/screenshots/gruvbox-split-editor.jpg)
+
 ## Display Backend Note (XWayland vs. Native Wayland)
 
 Both `wayland` and `x11` backends are compiled in. By default, when an X11/XWayland `DISPLAY` is available, `mdpeek` starts on XWayland so file drag-and-drop works (`winit 0.30.13` does not yet implement `DroppedFile` on its Wayland backend).
