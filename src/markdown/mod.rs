@@ -3,6 +3,7 @@
 mod html;
 mod mermaid;
 mod preprocess;
+mod sync;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -14,6 +15,9 @@ use eframe::egui::load::{Bytes, BytesLoadResult, BytesLoader, BytesPoll, LoadErr
 pub use html::render_html_block;
 pub use mermaid::render_mermaid_block;
 pub use preprocess::preprocess_markdown;
+pub use sync::{
+    char_range_to_byte_range, map_editor_selection_to_rendered, map_reader_selection_to_editor,
+};
 
 fn data_svg_store() -> &'static Mutex<HashMap<String, Arc<[u8]>>> {
     static STORE: OnceLock<Mutex<HashMap<String, Arc<[u8]>>>> = OnceLock::new();

@@ -25,7 +25,7 @@ Benchmarked back-to-back launching against a sample `README.md` file across 3 ru
 - **Configurable Scroll Speed**: Adjustable mouse-wheel scroll speed (`1–25` lines, default `6`) under `Options -> Scroll Lines`.
 - **10 Built-In Themes**: 8 dark themes (`Dark`, `Midnight`, `Nord`, `Dracula`, `Tokyo Night`, `Catppuccin Mocha`, `Gruvbox Dark`, `Solarized Dark`) plus `Light` and `Sepia`.
 - **Drag-and-Drop & Live Reload**: Drop `.md` files onto the window to open them, with automatic file watching (`notify`) when modified externally.
-- **Toggleable Built-in Editor**: Switch between `Read`, `Split` (live side-by-side preview), and `Edit Only` (`Ctrl+E`), with a conditional `Save` button that appears in editing modes (`Ctrl+S` / `Ctrl+Shift+S`).
+- **Toggleable Built-in Editor**: Switch between `Read`, `Split` (live side-by-side preview with bidirectional selection highlighting), and `Edit Only` (`Ctrl+E`), with a conditional `Save` button that appears in editing modes (`Ctrl+S` / `Ctrl+Shift+S`).
 - **Persistent Settings**: Saved automatically to `$XDG_CONFIG_HOME/mdpeek/settings.json` (defaults to `~/.config/mdpeek/settings.json`).
 
 ## Screenshots

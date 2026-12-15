@@ -3,21 +3,26 @@
 use std::cell::RefCell;
 use std::env;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use eframe::egui::text::{CCursor, CharIndex, LayoutJob};
+use eframe::egui::text_selection::LabelSelectionState;
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontFamily, FontId, Key, Layout, Modifiers, Pos2, Rect,
-    ResizeDirection, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Vec2,
-    ViewportCommand,
+    self, Align, Color32, CornerRadius, FontFamily, FontId, Key, Layout, Modifiers, OutputCommand,
+    Pos2, Rect, ResizeDirection, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    TextFormat, Vec2, ViewportCommand,
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::markdown::{
-    install_data_svg_loader, preprocess_markdown, render_html_block, render_mermaid_block,
+    char_range_to_byte_range, install_data_svg_loader, map_editor_selection_to_rendered,
+    map_reader_selection_to_editor, preprocess_markdown, render_html_block, render_mermaid_block,
 };
 
 use crate::settings::{
@@ -27,6 +32,53 @@ use crate::settings::{
 use crate::themes::{THEMES, apply_typography, get_theme, install_system_fonts, next_theme_key};
 
 const RESIZE_MARGIN: f32 = 8.0;
+
+fn reader_viewer_id() -> egui::Id {
+    egui::Id::unique("mdpeek_reader_viewer")
+}
+
+#[derive(Default)]
+struct ReaderSelectionBridge {
+    settled_text: Option<String>,
+}
+
+struct ReaderSelectionPlugin {
+    bridge: Arc<Mutex<ReaderSelectionBridge>>,
+}
+
+impl ReaderSelectionPlugin {
+    fn new(bridge: Arc<Mutex<ReaderSelectionBridge>>) -> Self {
+        Self { bridge }
+    }
+}
+
+impl egui::Plugin for ReaderSelectionPlugin {
+    fn debug_name(&self) -> &'static str {
+        "mdpeek::ReaderSelectionPlugin"
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        let has_label_sel = ctx.plugin::<LabelSelectionState>().lock().has_selection();
+        if !has_label_sel {
+            return;
+        }
+        let mut selected = None;
+        for cmd in &output.platform_output.commands {
+            match cmd {
+                OutputCommand::TextSelectionSettled(text) | OutputCommand::CopyText(text) => {
+                    selected = Some(text.clone());
+                }
+                _ => {}
+            }
+        }
+        if let Some(text) = selected
+            && let Ok(mut bridge) = self.bridge.lock()
+        {
+            bridge.settled_text = Some(text);
+            ctx.request_repaint();
+        }
+    }
+}
 
 fn edge_resize_direction(rect: Rect, pos: Pos2) -> Option<ResizeDirection> {
     let left = pos.x <= rect.left() + RESIZE_MARGIN;
@@ -161,6 +213,13 @@ pub struct MdPeekApp {
     fullscreen: bool,
     style_dirty: bool,
     did_show: bool,
+    reader_selection_bridge: Arc<Mutex<ReaderSelectionBridge>>,
+    prev_label_has_selection: bool,
+    editor_selection_raw: Option<Range<usize>>,
+    editor_to_reader_highlight: Option<Range<usize>>,
+    reader_to_editor_highlight: Option<Range<usize>>,
+    pending_scroll_editor_to_highlight: bool,
+    reader_scroll_ratio: f32,
 }
 
 impl MdPeekApp {
@@ -173,6 +232,12 @@ impl MdPeekApp {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         install_data_svg_loader(&cc.egui_ctx);
         install_system_fonts(&cc.egui_ctx);
+
+        let reader_selection_bridge = Arc::new(Mutex::new(ReaderSelectionBridge::default()));
+        cc.egui_ctx
+            .add_plugin(ReaderSelectionPlugin::new(Arc::clone(
+                &reader_selection_bridge,
+            )));
 
         let initial_rendered = preprocess_markdown(WELCOME_MARKDOWN, None);
         let mut app = Self {
@@ -192,6 +257,13 @@ impl MdPeekApp {
             fullscreen: false,
             style_dirty: true,
             did_show: false,
+            reader_selection_bridge,
+            prev_label_has_selection: false,
+            editor_selection_raw: None,
+            editor_to_reader_highlight: None,
+            reader_to_editor_highlight: None,
+            pending_scroll_editor_to_highlight: false,
+            reader_scroll_ratio: 0.0,
         };
 
         app.apply_visuals_and_typography(&cc.egui_ctx);
@@ -304,6 +376,64 @@ impl MdPeekApp {
     fn reset_doc_caches(&mut self) {
         self.cache = CommonMarkCache::default();
         *self.details_cache.borrow_mut() = CommonMarkCache::default();
+        self.clear_cross_highlights();
+    }
+
+    fn clear_cross_highlights(&mut self) {
+        self.editor_selection_raw = None;
+        self.editor_to_reader_highlight = None;
+        self.reader_to_editor_highlight = None;
+        self.pending_scroll_editor_to_highlight = false;
+        let reader_id = reader_viewer_id();
+        let sc = self.cache.search_cache_mut(&reader_id);
+        sc.search_ranges.clear();
+        sc.active_search_range = None;
+        sc.active_match = None;
+    }
+
+    fn sync_reader_selection_highlights(&mut self, ctx: &egui::Context) {
+        let settled = self
+            .reader_selection_bridge
+            .lock()
+            .ok()
+            .and_then(|mut b| b.settled_text.take());
+
+        if self.mode != ViewMode::Split {
+            if self.editor_to_reader_highlight.is_some()
+                || self.reader_to_editor_highlight.is_some()
+            {
+                self.clear_cross_highlights();
+            }
+            self.prev_label_has_selection = false;
+            return;
+        }
+
+        let label_has_sel = ctx.plugin::<LabelSelectionState>().lock().has_selection();
+
+        if label_has_sel {
+            self.editor_to_reader_highlight = None;
+        }
+
+        if let Some(selected_plain) = settled
+            && label_has_sel
+        {
+            self.editor_to_reader_highlight = None;
+            self.editor_selection_raw = None;
+            let mapped = map_reader_selection_to_editor(
+                &self.markdown,
+                &selected_plain,
+                Some(self.reader_scroll_ratio),
+            );
+            if mapped != self.reader_to_editor_highlight {
+                self.reader_to_editor_highlight = mapped;
+                self.pending_scroll_editor_to_highlight = self.reader_to_editor_highlight.is_some();
+            }
+        } else if self.prev_label_has_selection && !label_has_sel {
+            self.reader_to_editor_highlight = None;
+            self.pending_scroll_editor_to_highlight = false;
+        }
+
+        self.prev_label_has_selection = label_has_sel;
     }
 
     fn apply_and_save_style(&mut self) {
@@ -843,8 +973,33 @@ impl MdPeekApp {
         let avail_w = ui.available_width();
         let side_pad = (avail_w * 0.06).clamp(28.0, 80.0);
         let scroll_scale = self.settings.scroll_lines as f32 / 3.0;
+        let reader_id = reader_viewer_id();
+        let theme = *get_theme(&self.settings.theme);
+        let hl_bg = theme.cross_highlight_bg(theme_bg);
+        let active_range = if self.mode == ViewMode::Split {
+            self.editor_to_reader_highlight.clone()
+        } else {
+            None
+        };
+        let mut range_just_updated = false;
 
-        ScrollArea::vertical()
+        {
+            let sc = self.cache.search_cache_mut(&reader_id);
+            if let Some(ref range) = active_range {
+                if sc.active_search_range.as_ref() != Some(range) {
+                    sc.search_ranges = vec![range.clone()];
+                    sc.active_search_range = Some(range.clone());
+                    sc.active_match = Some(0);
+                    range_just_updated = true;
+                }
+            } else if !sc.search_ranges.is_empty() || sc.active_search_range.is_some() {
+                sc.search_ranges.clear();
+                sc.active_search_range = None;
+                sc.active_match = None;
+            }
+        }
+
+        let scroll_out = ScrollArea::vertical()
             .id_salt("mdpeek_reader_scroll")
             .auto_shrink([false, false])
             .wheel_scroll_multiplier(Vec2::new(1.0, scroll_scale))
@@ -867,7 +1022,6 @@ impl MdPeekApp {
                             .as_deref()
                             .and_then(Path::parent)
                             .map(Path::to_path_buf);
-                        let theme = *get_theme(&self.settings.theme);
                         let details_cache = Rc::clone(&self.details_cache);
                         let html_cb = move |ui: &mut egui::Ui, html: &str| {
                             let mut dc = details_cache.borrow_mut();
@@ -880,11 +1034,31 @@ impl MdPeekApp {
                             .syntax_theme_dark("base16-eighties.dark")
                             .syntax_theme_light("InspiredGitHub")
                             .enable_scroll_to_heading(true)
+                            .search_match_color(hl_bg)
+                            .search_active_match_color(hl_bg)
                             .render_html_fn(Some(&html_cb))
                             .render_codeblock_fn("mermaid", Some(&mermaid_cb))
-                            .show(ui, &mut self.cache, &self.rendered_markdown);
+                            .show_with_id(reader_id, ui, &mut self.cache, &self.rendered_markdown);
                     });
             });
+
+        if range_just_updated && !ui.input(|i| i.pointer.any_down()) {
+            let sc = self.cache.search_cache_mut(&reader_id);
+            if let Some(&match_y) = sc.search_match_virtual_ys.first()
+                && match_y.is_finite()
+            {
+                let vis_top = sc.last_viewport_top_y;
+                let vis_bottom = vis_top + sc.last_viewport_height;
+                if match_y < vis_top || match_y > vis_bottom {
+                    sc.scroll_to_active_search_match();
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+
+        let max_scroll = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(1.0);
+        self.reader_scroll_ratio =
+            (scroll_out.state.clamped_offset().y / max_scroll).clamp(0.0, 1.0);
     }
 
     fn draw_editor_pane(&mut self, ui: &mut egui::Ui, theme_surface: Color32, theme_text: Color32) {
@@ -894,25 +1068,120 @@ impl MdPeekApp {
         let line_h = (font_size * 1.48).max(14.0);
         let min_rows = ((avail_h - 32.0) / line_h).floor().max(12.0) as usize;
         let scroll_scale = self.settings.scroll_lines as f32 / 3.0;
+        let theme = *get_theme(&self.settings.theme);
+        let hl_bg = theme.cross_highlight_bg(theme_surface);
+        let split_mode = self.mode == ViewMode::Split;
+        let reader_hl = if split_mode {
+            self.reader_to_editor_highlight.clone().filter(|r| {
+                r.start < r.end
+                    && r.end <= self.markdown.len()
+                    && self.markdown.is_char_boundary(r.start)
+                    && self.markdown.is_char_boundary(r.end)
+            })
+        } else {
+            None
+        };
+        let scroll_to_hl = std::mem::take(&mut self.pending_scroll_editor_to_highlight);
+        let mut new_editor_sel: Option<Option<Range<usize>>> = None;
+        let mut text_changed = false;
 
         ScrollArea::vertical()
             .id_salt("mdpeek_editor_scroll")
             .auto_shrink([false, false])
             .wheel_scroll_multiplier(Vec2::new(1.0, scroll_scale))
             .show(ui, |ui| {
+                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
+                    let raw_text = text.as_str();
+                    let row_height = ui.fonts_mut(|f| f.row_height(&font_id));
+                    let computed_line_h = row_height + ui.spacing().extra_text_line_spacing;
+                    let mut job = LayoutJob::default();
+                    job.wrap.max_width = wrap_width;
+                    job.keep_trailing_whitespace = true;
+
+                    let base_format = TextFormat {
+                        font_id: font_id.clone(),
+                        color: theme_text,
+                        line_height: Some(computed_line_h),
+                        ..Default::default()
+                    };
+
+                    if let Some(ref hl) = reader_hl
+                        && hl.end <= raw_text.len()
+                        && raw_text.is_char_boundary(hl.start)
+                        && raw_text.is_char_boundary(hl.end)
+                    {
+                        if hl.start > 0 {
+                            job.append(&raw_text[..hl.start], 0.0, base_format.clone());
+                        }
+                        let mut hl_format = base_format.clone();
+                        hl_format.background = hl_bg;
+                        job.append(&raw_text[hl.start..hl.end], 0.0, hl_format);
+                        if hl.end < raw_text.len() {
+                            job.append(&raw_text[hl.end..], 0.0, base_format);
+                        }
+                    } else {
+                        job.append(raw_text, 0.0, base_format);
+                    }
+
+                    ui.fonts_mut(|f| f.layout_job(job))
+                };
+
                 let edit = TextEdit::multiline(&mut self.markdown)
                     .id_salt("mdpeek_editor_input")
-                    .font(font_id)
+                    .font(font_id.clone())
                     .text_color(theme_text)
                     .background_color(theme_surface)
                     .desired_width(f32::INFINITY)
                     .desired_rows(min_rows)
-                    .margin(Vec2::new(14.0, 14.0));
-                if ui.add(edit).changed() {
-                    self.dirty = true;
-                    self.refresh_rendered_markdown();
+                    .margin(Vec2::new(14.0, 14.0))
+                    .layouter(&mut layouter);
+
+                let output = edit.show(ui);
+                text_changed = output.response.changed();
+
+                if scroll_to_hl && let Some(ref hl) = reader_hl {
+                    let start_char = self.markdown[..hl.start].chars().count();
+                    let end_char = start_char + self.markdown[hl.start..hl.end].chars().count();
+                    let start_rect = output
+                        .galley
+                        .pos_from_cursor(CCursor::new(CharIndex::from(start_char)));
+                    let end_rect = output
+                        .galley
+                        .pos_from_cursor(CCursor::new(CharIndex::from(end_char)));
+                    let hl_rect = start_rect
+                        .union(end_rect)
+                        .translate(output.galley_pos.to_vec2());
+                    if !ui.clip_rect().intersects(hl_rect) {
+                        ui.scroll_to_rect(hl_rect, Some(Align::Center));
+                    }
+                }
+
+                if split_mode && output.response.has_focus() {
+                    let selected_range = output.cursor_range.and_then(|cr| {
+                        let [min, max] = cr.sorted_cursors();
+                        char_range_to_byte_range(&self.markdown, min.index.into(), max.index.into())
+                    });
+                    new_editor_sel = Some(selected_range);
                 }
             });
+
+        if text_changed {
+            self.dirty = true;
+            self.refresh_rendered_markdown();
+            self.reader_to_editor_highlight = None;
+        }
+
+        if let Some(sel_range) = new_editor_sel {
+            if sel_range.is_some() {
+                self.reader_to_editor_highlight = None;
+            }
+            if text_changed || sel_range != self.editor_selection_raw {
+                self.editor_selection_raw = sel_range.clone();
+                self.editor_to_reader_highlight = sel_range.and_then(|range| {
+                    map_editor_selection_to_rendered(&self.markdown, range, &self.rendered_markdown)
+                });
+            }
+        }
     }
 }
 
@@ -933,6 +1202,7 @@ impl eframe::App for MdPeekApp {
         }
         self.poll_file_watcher();
         self.handle_shortcuts_and_drops(&ctx);
+        self.sync_reader_selection_highlights(&ctx);
         let edge_resizing = self.handle_edge_resize(&ctx);
 
         if self.settings.show_toolbar {

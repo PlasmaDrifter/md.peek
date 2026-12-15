@@ -28,6 +28,16 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// Background color for cross-pane selection highlights in Split mode.
+    pub fn cross_highlight_bg(self, base: Color32) -> Color32 {
+        let factor = if self.is_dark { 0.34 } else { 0.26 };
+        let inv = 1.0 - factor;
+        let r = (base.r() as f32 * inv + self.accent.r() as f32 * factor).round() as u8;
+        let g = (base.g() as f32 * inv + self.accent.g() as f32 * factor).round() as u8;
+        let b = (base.b() as f32 * inv + self.accent.b() as f32 * factor).round() as u8;
+        Color32::from_rgb(r, g, b)
+    }
+
     /// Convert this theme into an `egui::Visuals` configuration.
     pub fn to_visuals(self) -> Visuals {
         let mut visuals = if self.is_dark {
