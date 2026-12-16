@@ -214,7 +214,7 @@ pub struct MdPeekApp {
     rendered_markdown: String,
     dirty: bool,
     cache: CommonMarkCache,
-    details_cache: Rc<RefCell<CommonMarkCache>>,
+    details_cache: Rc<RefCell<Option<CommonMarkCache>>>,
     status_msg: Option<(String, Instant)>,
     watcher: Option<RecommendedWatcher>,
     watch_rx: Option<Receiver<PathBuf>>,
@@ -243,7 +243,7 @@ impl MdPeekApp {
     ) -> Self {
         install_data_svg_loader(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        install_system_fonts(&cc.egui_ctx);
+        install_system_fonts(&cc.egui_ctx, settings.font_style);
 
         let reader_selection_bridge = Arc::new(Mutex::new(ReaderSelectionBridge::default()));
         cc.egui_ctx
@@ -267,7 +267,7 @@ impl MdPeekApp {
             rendered_markdown: initial_rendered,
             dirty: false,
             cache: CommonMarkCache::default(),
-            details_cache: Rc::new(RefCell::new(CommonMarkCache::default())),
+            details_cache: Rc::new(RefCell::new(None)),
             status_msg: None,
             watcher: None,
             watch_rx: None,
@@ -396,7 +396,7 @@ impl MdPeekApp {
 
     fn reset_doc_caches(&mut self) {
         self.cache = CommonMarkCache::default();
-        *self.details_cache.borrow_mut() = CommonMarkCache::default();
+        *self.details_cache.borrow_mut() = None;
         self.clear_cross_highlights();
     }
 
@@ -1049,7 +1049,8 @@ impl MdPeekApp {
                         let details_cache = Rc::clone(&self.details_cache);
                         let html_cb = move |ui: &mut egui::Ui, html: &str| {
                             let mut dc = details_cache.borrow_mut();
-                            render_html_block(ui, html, doc_dir.as_deref(), &mut dc, theme);
+                            let cache_mut = dc.get_or_insert_with(CommonMarkCache::default);
+                            render_html_block(ui, html, doc_dir.as_deref(), cache_mut, theme);
                         };
                         let mermaid_cb = move |ui: &mut egui::Ui, code: String| {
                             render_mermaid_block(ui, &code, theme);

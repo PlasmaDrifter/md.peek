@@ -3,6 +3,7 @@
 use std::fs;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::style::CodeVisuals;
 use eframe::egui::{
@@ -461,8 +462,10 @@ fn drop_unused_builtins(fonts: &mut FontDefinitions, names: &[&str]) {
     }
 }
 
-/// Install crisp system sans, bold heading, serif, and monospace fonts into `egui`.
-pub fn install_system_fonts(ctx: &egui::Context) {
+static SERIF_FONT_LOADED: AtomicBool = AtomicBool::new(false);
+
+/// Install crisp system sans, bold heading, monospace, and (when active) serif fonts into `egui`.
+pub fn install_system_fonts(ctx: &egui::Context, font_style: FontStyle) {
     let mut fonts = FontDefinitions::default();
     let mut loaded_sans = false;
     let mut loaded_mono = false;
@@ -509,17 +512,22 @@ pub fn install_system_fonts(ctx: &egui::Context) {
         register_named_family(&mut fonts, "sys_heading", "Heading", bytes);
     }
 
-    if let Some(mut bytes) = resolve_system_font(
-        "serif",
-        &[
-            "/usr/share/fonts/google-noto/NotoSerif-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
-            "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
-            "/usr/share/fonts/TTF/DejaVuSerif.ttf",
-        ],
-    ) {
+    if font_style == FontStyle::Serif
+        && let Some(mut bytes) = resolve_system_font(
+            "serif",
+            &[
+                "/usr/share/fonts/google-noto/NotoSerif-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
+                "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+            ],
+        )
+    {
         apply_line_height_to_ttf(&mut bytes, 1.62);
         register_named_family(&mut fonts, "sys_serif", "Serif", bytes);
+        SERIF_FONT_LOADED.store(true, Ordering::Relaxed);
+    } else {
+        SERIF_FONT_LOADED.store(false, Ordering::Relaxed);
     }
 
     if let Some(mut bytes) = resolve_system_font(
@@ -558,6 +566,9 @@ pub fn apply_typography(
     font_size: f32,
     font_style: FontStyle,
 ) {
+    if font_style == FontStyle::Serif && !SERIF_FONT_LOADED.load(Ordering::Relaxed) {
+        install_system_fonts(ctx, FontStyle::Serif);
+    }
     let mut style = (*ctx.style_of(egui_theme)).clone();
     let body_family = match font_style {
         FontStyle::Sans => FontFamily::Proportional,
