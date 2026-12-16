@@ -10,7 +10,11 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui;
-use eframe::egui::load::{Bytes, BytesLoadResult, BytesLoader, BytesPoll, LoadError};
+use eframe::egui::load::{
+    Bytes, BytesLoadResult, BytesLoader, BytesPoll, ImageLoadResult, ImageLoader, LoadError,
+    SizeHint,
+};
+use egui_extras::loaders::svg_loader::SvgLoader;
 
 pub use html::render_html_block;
 pub use mermaid::render_mermaid_block;
@@ -73,10 +77,60 @@ impl BytesLoader for DataSvgBytesLoader {
     }
 }
 
-/// Register the `mdpeek-data://*.svg` loader so inline UTF-8 SVG data URIs render via `SvgLoader`.
+/// Register the `mdpeek-data://*.svg` loader and a lazy `SvgLoader` wrapper so
+/// `egui_extras::install_image_loaders` avoids eagerly scanning every system font on startup.
 pub fn install_data_svg_loader(ctx: &egui::Context) {
+    if !ctx.is_loader_installed(LazySvgLoader::ID) {
+        ctx.add_image_loader(Arc::new(LazySvgLoader::default()));
+    }
     if !ctx.is_loader_installed(DataSvgBytesLoader::ID) {
         ctx.add_bytes_loader(Arc::new(DataSvgBytesLoader));
+    }
+}
+
+#[derive(Default)]
+struct LazySvgLoader {
+    inner: OnceLock<SvgLoader>,
+}
+
+impl LazySvgLoader {
+    const ID: &'static str = SvgLoader::ID;
+}
+
+impl ImageLoader for LazySvgLoader {
+    fn id(&self) -> &str {
+        Self::ID
+    }
+
+    fn load(&self, ctx: &egui::Context, uri: &str, size_hint: SizeHint) -> ImageLoadResult {
+        if !egui::load::has_extension(uri, "svg") {
+            return Err(LoadError::NotSupported);
+        }
+        self.inner
+            .get_or_init(SvgLoader::default)
+            .load(ctx, uri, size_hint)
+    }
+
+    fn forget(&self, uri: &str) {
+        if let Some(inner) = self.inner.get() {
+            inner.forget(uri);
+        }
+    }
+
+    fn forget_all(&self) {
+        if let Some(inner) = self.inner.get() {
+            inner.forget_all();
+        }
+    }
+
+    fn byte_size(&self) -> usize {
+        self.inner.get().map_or(0, ImageLoader::byte_size)
+    }
+
+    fn end_pass(&self, pass_index: u64) {
+        if let Some(inner) = self.inner.get() {
+            inner.end_pass(pass_index);
+        }
     }
 }
 

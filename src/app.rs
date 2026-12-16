@@ -241,8 +241,8 @@ impl MdPeekApp {
         settings: Settings,
         initial_file: Option<PathBuf>,
     ) -> Self {
-        egui_extras::install_image_loaders(&cc.egui_ctx);
         install_data_svg_loader(&cc.egui_ctx);
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         install_system_fonts(&cc.egui_ctx);
 
         let reader_selection_bridge = Arc::new(Mutex::new(ReaderSelectionBridge::default()));
@@ -251,12 +251,19 @@ impl MdPeekApp {
                 &reader_selection_bridge,
             )));
 
-        let initial_rendered = preprocess_markdown(WELCOME_MARKDOWN, None);
+        let (initial_md, initial_rendered) = if initial_file.is_some() {
+            (String::new(), String::new())
+        } else {
+            (
+                WELCOME_MARKDOWN.to_owned(),
+                preprocess_markdown(WELCOME_MARKDOWN, None),
+            )
+        };
         let mut app = Self {
             settings,
             mode: ViewMode::Read,
             current_file: None,
-            markdown: WELCOME_MARKDOWN.to_owned(),
+            markdown: initial_md,
             rendered_markdown: initial_rendered,
             dirty: false,
             cache: CommonMarkCache::default(),
