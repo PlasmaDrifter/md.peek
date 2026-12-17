@@ -8,14 +8,6 @@ A fast, frameless native Rust Markdown reader and split-pane editor built with [
 
 Because `mdpeek` compiles to a single native binary and renders directly via OpenGL (`glow`) without spawning a browser engine subprocess, opening files feels instantaneous:
 
-| App Stack | First Frame / Window Map (Linux) |
-| :--- | :--- |
-| **`mdpeek` (Rust + `eframe`/`glow`, Wayland)** | **~185 ms** (`184.7–187.1 ms` first frame) |
-| **`mdpeek` (Rust + `eframe`/`glow`, XWayland)** | **~208 ms** (`204.0–211.5 ms` `MapNotify`) |
-| Python + `PyQt6` (`QtWebEngineWidgets`) | ~521 ms (`513.9–528.0 ms` first commit) |
-
-Benchmarked back-to-back launching against a sample `README.md` file across 3 runs each.
-
 ## Features
 
 - **Fast Native Rendering & Syntax Highlighting**: Renders headings, tables, blockquotes, GFM alerts, task lists, nested lists, inline/fenced code blocks (`better_syntax_highlighting`), inline/block LaTeX math, Mermaid flowcharts and sequence diagrams, collapsible `<details>` sections, YAML frontmatter summary banners, and local/data-URI images & SVGs with responsive centered margins.
