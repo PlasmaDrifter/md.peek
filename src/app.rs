@@ -308,14 +308,14 @@ impl MdPeekApp {
         };
         ctx.set_theme(egui_theme);
         ctx.set_visuals_of(egui_theme, theme.to_visuals());
+        let zoomed_font_size = self.settings.font_size * self.settings.zoom_factor;
         apply_typography(
             ctx,
             egui_theme,
-            self.settings.font_size,
+            zoomed_font_size,
             self.settings.font_style,
         );
-        ctx.set_pixels_per_point(self.settings.zoom_factor);
-        let base_line_px = self.settings.font_size * 1.62;
+        let base_line_px = zoomed_font_size * 1.62;
         ctx.options_mut(|o| {
             // 3 lines as baseline when wheel_scroll_multiplier = scroll_lines / 3.0
             o.input_options.line_scroll_speed = base_line_px * 3.0;
@@ -1094,7 +1094,7 @@ impl MdPeekApp {
     }
 
     fn draw_editor_pane(&mut self, ui: &mut egui::Ui, theme_surface: Color32, theme_text: Color32) {
-        let font_size = (self.settings.font_size * 0.92).round();
+        let font_size = (self.settings.font_size * self.settings.zoom_factor * 0.92).round();
         let font_id = FontId::monospace(font_size);
         let avail_h = ui.available_height();
         let line_h = (font_size * 1.48).max(14.0);
