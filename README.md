@@ -6,13 +6,13 @@ A fast, frameless native Rust Markdown reader and split-pane editor built with [
 
 ## Instant Opening Speed
 
-Because `mdpeek` compiles to a single native binary and renders directly via OpenGL (`glow`) without spawning a browser engine subprocess, opening files feels instantaneous:
+Because `mdpeek` compiles to a single native binary and renders directly via OpenGL (`glow`) without spawning a browser engine subprocess, opening files feels instantaneous.
 
 ## Features
 
 - **Fast Native Rendering & Syntax Highlighting**: Renders headings, tables, blockquotes, GFM alerts, task lists, nested lists, inline/fenced code blocks (`better_syntax_highlighting`), inline/block LaTeX math, Mermaid flowcharts and sequence diagrams, collapsible `<details>` sections, YAML frontmatter summary banners, and local/data-URI images & SVGs with responsive centered margins.
 - **Standard Copy Workflows**: Highlight and copy rendered text (`Ctrl+C`), copy full raw Markdown (`Ctrl+Shift+C` or `Ctrl+Alt+C`), or use the context/options menu.
-- **Typography & Zoom**: Independent zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`, `Ctrl + Mouse Wheel`), base font size (`Ctrl+]` / `Ctrl+[`), and `Sans` / `Serif` / `Mono` system font presets (`Noto` / `Liberation` / `DejaVu` resolved via `fc-match`).
+- **Typography & Zoom**: Document and editor zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`, `Ctrl + Mouse Wheel`) that scales text, spacing, Mermaid diagrams, and HTML figures/SVGs while keeping window chrome at OS scale, independent base font size (`Ctrl+]` / `Ctrl+[`), and `Sans` / `Serif` / `Mono` system font presets (`Noto` / `Liberation` / `DejaVu` resolved via `fc-match`).
 - **Configurable Scroll Speed**: Adjustable mouse-wheel scroll speed (`1–25` lines, default `6`) under `Options -> Scroll Lines`.
 - **10 Built-In Themes**: 8 dark themes (`Dark`, `Midnight`, `Nord`, `Dracula`, `Tokyo Night`, `Catppuccin Mocha`, `Gruvbox Dark`, `Solarized Dark`) plus `Light` and `Sepia`.
 - **Drag-and-Drop & Live Reload**: Drop `.md` files onto the window to open them, with automatic file watching (`notify`) when modified externally.

@@ -266,6 +266,15 @@ fn strip_leading_block_marker(line: &str) -> &str {
     {
         return rest.trim_start();
     }
+    let digits = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0
+        && s.as_bytes()
+            .get(digits)
+            .is_some_and(|b| *b == b'.' || *b == b')')
+        && s.as_bytes().get(digits + 1) == Some(&b' ')
+    {
+        return s[digits + 2..].trim_start();
+    }
     s
 }
 
@@ -332,21 +341,33 @@ fn strip_punct_adjacent_spaces(proj: &PlainProjection) -> PlainProjection {
         byte_starts: Vec::with_capacity(proj.byte_starts.len()),
         byte_ends: Vec::with_capacity(proj.byte_ends.len()),
     };
-    let mut entries: Vec<(char, usize, usize)> = Vec::new();
+    let mut prev_ch: Option<char> = None;
+    let mut pending_space: Option<(usize, usize)> = None;
+
     for (idx, ch) in proj.text.char_indices() {
-        if let (Some(&rs), Some(&re)) = (proj.byte_starts.get(idx), proj.byte_ends.get(idx)) {
-            entries.push((ch, rs, re));
-        }
-    }
-    for (i, &(ch, rs, re)) in entries.iter().enumerate() {
-        if ch == ' ' {
-            let prev_punct = i > 0 && is_space_elidable_punct(entries[i - 1].0);
-            let next_punct = i + 1 < entries.len() && is_space_elidable_punct(entries[i + 1].0);
-            if prev_punct || next_punct {
-                continue;
+        let (Some(&rs), Some(&re)) = (proj.byte_starts.get(idx), proj.byte_ends.get(idx)) else {
+            continue;
+        };
+        if let Some((ps, pe)) = pending_space.take() {
+            let prev_punct = prev_ch.is_some_and(is_space_elidable_punct);
+            let next_punct = is_space_elidable_punct(ch);
+            if !prev_punct && !next_punct {
+                out.push_char(' ', ps, pe);
+                prev_ch = Some(' ');
             }
         }
-        out.push_char(ch, rs, re);
+        if ch == ' ' {
+            pending_space = Some((rs, re));
+        } else {
+            out.push_char(ch, rs, re);
+            prev_ch = Some(ch);
+        }
+    }
+
+    if let Some((ps, pe)) = pending_space
+        && !prev_ch.is_some_and(is_space_elidable_punct)
+    {
+        out.push_char(' ', ps, pe);
     }
     out
 }
@@ -401,13 +422,35 @@ impl PlainProjection {
 }
 
 fn fence_marker_at_line_start(line: &str) -> Option<(char, usize)> {
-    let trimmed = line.trim_start_matches([' ', '\t']);
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 || line.starts_with('\t') {
+        return None;
+    }
+    let trimmed = &line[leading_spaces..];
     let ch = trimmed.chars().next()?;
     if ch != '`' && ch != '~' {
         return None;
     }
     let count = trimmed.chars().take_while(|&c| c == ch).count();
     (count >= 3).then_some((ch, count))
+}
+
+fn find_balanced_close_paren(s: &str) -> Option<usize> {
+    let mut depth = 0_usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '\n' => return None,
+            '(' => depth += 1,
+            ')' => {
+                if depth == 0 {
+                    return Some(idx);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn build_plain_projection(raw: &str) -> PlainProjection {
@@ -421,17 +464,21 @@ fn build_plain_projection(raw: &str) -> PlainProjection {
     let mut at_line_start = true;
     let mut prev_ws = true;
     let mut fence: Option<(char, usize)> = None;
+    let mut in_highlight = false;
+    let mut current_line_end = 0;
 
     while i < bytes.len() {
         if at_line_start {
+            in_highlight = false;
             let line_end = raw[i..].find('\n').map_or(raw.len(), |rel| i + rel);
+            current_line_end = line_end;
             let line = raw[i..line_end].trim_end_matches('\r');
             if let Some((fch, flen)) = fence {
                 if let Some((ch, count)) = fence_marker_at_line_start(line)
                     && ch == fch
                     && count >= flen
                     && line
-                        .trim_start_matches([' ', '\t'])
+                        .trim_start_matches(' ')
                         .trim_start_matches(fch)
                         .trim()
                         .is_empty()
@@ -441,9 +488,17 @@ fn build_plain_projection(raw: &str) -> PlainProjection {
                     continue;
                 }
             } else if let Some(opening) = fence_marker_at_line_start(line) {
-                fence = Some(opening);
-                i = (line_end + 1).min(raw.len());
-                continue;
+                let is_valid = if opening.0 == '`' {
+                    let trimmed = line.trim_start_matches(' ');
+                    !trimmed[opening.1..].contains('`')
+                } else {
+                    true
+                };
+                if is_valid {
+                    fence = Some(opening);
+                    i = (line_end + 1).min(raw.len());
+                    continue;
+                }
             }
 
             // Skip indentation and (outside code blocks) block-level Markdown markers (`#`, `>`, `- `, `1. `).
@@ -508,8 +563,7 @@ fn build_plain_projection(raw: &str) -> PlainProjection {
             // Handle `[label](dest)` and `[label][ref]` links by keeping only `label`.
             if bytes[i] == b']' && i + 1 < bytes.len() {
                 if bytes[i + 1] == b'('
-                    && let Some(close) = raw[i + 2..].find(')')
-                    && !raw[i + 2..i + 2 + close].contains('\n')
+                    && let Some(close) = find_balanced_close_paren(&raw[i + 2..])
                 {
                     i = i + 2 + close + 1;
                     continue;
@@ -519,6 +573,24 @@ fn build_plain_projection(raw: &str) -> PlainProjection {
                     && !raw[i + 2..i + 2 + close].contains('\n')
                 {
                     i = i + 2 + close + 1;
+                    continue;
+                }
+            }
+
+            // Skip paired `==highlight==` delimiters on the current line.
+            if bytes[i..].starts_with(b"==") {
+                if in_highlight {
+                    in_highlight = false;
+                    i += 2;
+                    continue;
+                }
+                if i + 2 < current_line_end
+                    && raw[i + 2..current_line_end]
+                        .find("==")
+                        .is_some_and(|pos| pos > 0)
+                {
+                    in_highlight = true;
+                    i += 2;
                     continue;
                 }
             }
@@ -642,5 +714,17 @@ mod tests {
         )
         .unwrap();
         assert!(raw[span].contains("for item in arr[0]:"));
+    }
+
+    #[test]
+    fn handles_balanced_paren_links_ordered_markers_and_highlights() {
+        let raw = "1. See [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) and ==important text==.";
+        let span = map_reader_selection_to_editor(raw, "1. See Rust and important text.", None)
+            .expect("maps selection");
+        assert_eq!(
+            &raw[span],
+            "See [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language)) and ==important text==."
+        );
+        assert_eq!(strip_leading_block_marker("12. Item"), "Item");
     }
 }

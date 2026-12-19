@@ -1,13 +1,13 @@
 [package]
 name = "mdpeek"
-version = "0.5.3"
+version = "0.5.4"
 edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links", "wayland", "x11"] }
 egui = { version = "0.38.1", default-features = false, features = ["monochrome_emoji_fonts"] }
-egui_commonmark = { version = "0.27.0", features = ["svg", "fetch", "embedded_image", "better_syntax_highlighting", "regex"] }
+egui_commonmark = { version = "0.27.0", features = ["svg", "fetch", "embedded_image", "better_syntax_highlighting"] }
 egui_extras = { version = "0.38.1", features = ["image", "svg", "svg_text", "http", "file"] }
 notify = "9.0.0"
 rfd = "0.18.0"

@@ -1,16 +1,28 @@
 //! Markdown preprocessing for frontmatter, heading anchors, relative/data URIs, math, and inline HTML.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::html::{extract_attr, replace_paired_tag, rewrite_html_img_srcs};
-use super::{prune_data_svgs, register_data_svg};
+use super::register_data_svg;
 
 /// Preprocess Markdown for features outside `egui_commonmark`'s core pulldown options
 /// (YAML frontmatter, relative local image paths, inline SVG data URIs, heading anchors,
 /// LaTeX-to-Unicode math, and safe inline HTML formatting), preserving code blocks untouched.
+#[cfg(test)]
 pub fn preprocess_markdown(raw: &str, doc_dir: Option<&Path>) -> String {
-    let normalized = raw.replace("\r\n", "\n");
+    preprocess_markdown_tracked(raw, doc_dir).0
+}
+
+/// Same as [`preprocess_markdown`], also returning all active `mdpeek-data://` SVG URIs
+/// referenced by the document so the caller can prune stale entries from the loader store.
+pub fn preprocess_markdown_tracked(raw: &str, doc_dir: Option<&Path>) -> (String, HashSet<String>) {
+    let normalized = if raw.contains('\r') {
+        Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(raw)
+    };
     let (frontmatter_md, body) = extract_yaml_frontmatter(&normalized);
     let anchors = collect_anchor_targets(body);
 
@@ -76,26 +88,34 @@ pub fn preprocess_markdown(raw: &str, doc_dir: Option<&Path>) -> String {
 
         // Preserve HTML blocks intact while keeping blank lines inside <details> from splitting HtmlBlock.
         if let Some(tag_name) = html_block_end_tag(trimmed) {
-            let mut block = String::new();
-            let mut k = i;
-            let is_details = tag_name == "</details>";
-            while k < lines.len() {
-                if is_details && lines[k].trim().is_empty() {
-                    block.push_str("<!--mdpeek-blank-->\n");
-                } else {
-                    block.push_str(lines[k]);
-                    block.push('\n');
-                }
-                if lines[k].contains(tag_name) {
+            let self_contained = is_single_line_html_block(trimmed, tag_name);
+            let has_closing = self_contained || lines[i..].iter().any(|l| l.contains(tag_name));
+            if has_closing {
+                let mut block = String::new();
+                let mut k = i;
+                let is_details = tag_name == "</details>";
+                while k < lines.len() {
+                    if is_details && lines[k].trim().is_empty() {
+                        block.push_str("<!--mdpeek-blank-->\n");
+                    } else {
+                        block.push_str(lines[k]);
+                        block.push('\n');
+                    }
+                    if self_contained || lines[k].contains(tag_name) {
+                        k += 1;
+                        break;
+                    }
                     k += 1;
-                    break;
                 }
-                k += 1;
+                out.push_str(&rewrite_html_img_srcs(
+                    &block,
+                    doc_dir,
+                    &mut active_data_svgs,
+                ));
+                out.push('\n');
+                i = k;
+                continue;
             }
-            out.push_str(&rewrite_html_img_srcs(&block, doc_dir));
-            out.push('\n');
-            i = k;
-            continue;
         }
 
         if let Some(rewritten) = rewrite_reference_definition(line, doc_dir, &mut active_data_svgs)
@@ -132,20 +152,42 @@ pub fn preprocess_markdown(raw: &str, doc_dir: Option<&Path>) -> String {
         i += 1;
     }
 
-    prune_data_svgs(&active_data_svgs);
-    out
+    (out, active_data_svgs)
+}
+
+fn starts_with_html_tag(trimmed: &str, tag: &str) -> bool {
+    let Some(rest) = trimmed.strip_prefix(tag) else {
+        return false;
+    };
+    rest.is_empty()
+        || rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c == '>' || c == '/')
 }
 
 fn html_block_end_tag(trimmed: &str) -> Option<&'static str> {
-    if trimmed.starts_with("<figure") {
+    if starts_with_html_tag(trimmed, "<figure") {
         Some("</figure>")
-    } else if trimmed.starts_with("<details") {
+    } else if starts_with_html_tag(trimmed, "<details") {
         Some("</details>")
-    } else if trimmed.starts_with("<svg") {
+    } else if starts_with_html_tag(trimmed, "<svg") {
         Some("</svg>")
     } else {
         None
     }
+}
+
+fn is_single_line_html_block(trimmed: &str, end_tag: &str) -> bool {
+    if trimmed.contains(end_tag) {
+        return true;
+    }
+    if end_tag == "</svg>"
+        && let Some(gt) = trimmed.find('>')
+    {
+        return trimmed[..gt].trim_end().ends_with('/');
+    }
+    false
 }
 
 fn detect_setext_heading(
@@ -172,18 +214,35 @@ fn detect_setext_heading(
     }
 }
 
+fn strip_up_to_three_spaces(line: &str) -> Option<&str> {
+    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces > 3 || line.starts_with('\t') {
+        return None;
+    }
+    Some(&line[leading_spaces..])
+}
+
 fn parse_opening_fence(line: &str) -> Option<(char, usize)> {
-    let trimmed = line.trim_start();
+    let trimmed = strip_up_to_three_spaces(line)?;
     let ch = trimmed.chars().next()?;
     if ch != '`' && ch != '~' {
         return None;
     }
     let count = trimmed.chars().take_while(|&c| c == ch).count();
-    if count >= 3 { Some((ch, count)) } else { None }
+    if count < 3 {
+        return None;
+    }
+    let info = &trimmed[count * ch.len_utf8()..];
+    if ch == '`' && info.contains('`') {
+        return None;
+    }
+    Some((ch, count))
 }
 
 fn is_closing_fence(line: &str, fch: char, flen: usize) -> bool {
-    let trimmed = line.trim();
+    let Some(trimmed) = strip_up_to_three_spaces(line) else {
+        return false;
+    };
     let count = trimmed.chars().take_while(|&c| c == fch).count();
     count >= flen && trimmed[count * fch.len_utf8()..].trim().is_empty()
 }
@@ -261,7 +320,7 @@ fn collect_anchor_targets(text: &str) -> Vec<String> {
 }
 
 fn parse_atx_heading(line: &str) -> Option<(&str, &str)> {
-    let trimmed = line.trim_start();
+    let trimmed = strip_up_to_three_spaces(line)?;
     let hashes_len = trimmed.bytes().take_while(|&b| b == b'#').count();
     if !(1..=6).contains(&hashes_len) {
         return None;
@@ -270,7 +329,16 @@ fn parse_atx_heading(line: &str) -> Option<(&str, &str)> {
     if !after.starts_with(' ') && !after.starts_with('\t') {
         return None;
     }
-    let title = after.trim().trim_end_matches('#').trim();
+    let inner = after.trim();
+    // Per CommonMark, only strip trailing `#` when separated by whitespace (preserving `## C#`).
+    let without_closing = inner.trim_end_matches('#');
+    let title = if without_closing.len() < inner.len()
+        && (without_closing.is_empty() || without_closing.ends_with([' ', '\t']))
+    {
+        without_closing.trim_end()
+    } else {
+        inner
+    };
     Some((&trimmed[..hashes_len], title))
 }
 
@@ -421,6 +489,11 @@ fn process_prose_line(
 
     while i < bytes.len() {
         if bytes[i] == b'`' {
+            let bs_count = bytes[..i].iter().rev().take_while(|&&b| b == b'\\').count();
+            if bs_count % 2 == 1 {
+                i += 1;
+                continue;
+            }
             let tick_count = bytes[i..].iter().take_while(|&&b| b == b'`').count();
             if let Some(end_rel) = find_closing_ticks(&line[i + tick_count..], tick_count) {
                 let seg = &line[segment_start..i];
@@ -493,6 +566,30 @@ fn transform_prose_segment(
     s
 }
 
+fn find_image_alt_end(after_bang: &str) -> Option<usize> {
+    let bytes = after_bang.as_bytes();
+    let mut i = 0;
+    let mut depth = 0_usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        match bytes[i] {
+            b'[' => depth += 1,
+            b']' => {
+                if depth == 0 {
+                    return (bytes.get(i + 1) == Some(&b'(')).then_some(i);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn rewrite_markdown_images(
     seg: &str,
     doc_dir: Option<&Path>,
@@ -504,7 +601,7 @@ fn rewrite_markdown_images(
     while let Some(img_start) = rest.find("![") {
         out.push_str(&rest[..img_start]);
         let after_bang = &rest[img_start + 2..];
-        let Some(alt_end) = after_bang.find("](") else {
+        let Some(alt_end) = find_image_alt_end(after_bang) else {
             out.push_str("![");
             rest = after_bang;
             continue;
@@ -635,10 +732,14 @@ fn replace_progress_tags(s: &str) -> String {
             let val: f32 = extract_attr(tag_header, "value")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0.0);
-            let max: f32 = extract_attr(tag_header, "max")
+            let raw_max: f32 = extract_attr(tag_header, "max")
                 .and_then(|v| v.parse::<f32>().ok())
-                .unwrap_or(100.0)
-                .max(1.0);
+                .unwrap_or(100.0);
+            let max = if !raw_max.is_finite() || raw_max <= 0.0 {
+                100.0
+            } else {
+                raw_max
+            };
             let frac = (val / max).clamp(0.0, 1.0);
             let filled = (frac * 10.0).round() as usize;
             let bar: String = (0..10)
@@ -667,14 +768,19 @@ fn replace_symmetric_marker(s: &str, marker: &str, pre: &str, post: &str) -> Str
     let mut rest = s;
     while let Some(start) = rest.find(marker) {
         let after = &rest[start + marker.len()..];
-        if let Some(end) = after.find(marker)
-            && !after[..end].is_empty()
-        {
+        if let Some(end) = after.find(marker) {
+            if !after[..end].is_empty() {
+                out.push_str(&rest[..start]);
+                out.push_str(pre);
+                out.push_str(&after[..end]);
+                out.push_str(post);
+                rest = &after[end + marker.len()..];
+                continue;
+            }
             out.push_str(&rest[..start]);
-            out.push_str(pre);
-            out.push_str(&after[..end]);
-            out.push_str(post);
-            rest = &after[end + marker.len()..];
+            out.push_str(marker);
+            out.push_str(marker);
+            rest = &after[marker.len()..];
             continue;
         }
         break;
@@ -1073,5 +1179,46 @@ mod tests {
             latex_to_unicode(r"f(x) = \int_{-\infty}^{\infty} \hat{f}(\xi)\, e^{2\pi i \xi x}");
         assert!(unicode.contains("∫[-∞..∞]"));
         assert!(unicode.contains("e^(2π i ξ x)"));
+    }
+
+    #[test]
+    fn preserves_heading_hash_and_indented_fences() {
+        let md = "## C#\n\n## Title ##\n\n    ```bash\n    not a fence\n\n==keep==\n";
+        let out = preprocess_markdown(md, None);
+        assert!(out.contains("## C# {#c}"));
+        assert!(out.contains("## Title {#title}"));
+        assert!(out.contains("**keep**"));
+    }
+
+    #[test]
+    fn handles_self_closing_svg_and_unclosed_html_tags() {
+        let md = "<svg width='10' height='10' />\n\n==after==\n\n<details>\nunclosed line\n==still prose==\n";
+        let out = preprocess_markdown(md, None);
+        assert!(out.contains("**after**"));
+        assert!(out.contains("**still prose**"));
+    }
+
+    #[test]
+    fn avoids_rewriting_link_after_unclosed_image_bracket() {
+        let md = "![not an image] and [link](./doc.md)";
+        let out = preprocess_markdown(md, Some(Path::new("/tmp/docs")));
+        assert!(out.contains("[link](./doc.md)"));
+    }
+
+    #[test]
+    fn handles_empty_highlight_fractional_progress_and_escaped_backticks() {
+        let md = "==== and ==ok== <progress value=\"0.25\" max=\"0.5\"></progress> \\`==yes==\\`";
+        let out = preprocess_markdown(md, None);
+        assert!(out.contains("**ok**"));
+        assert!(out.contains("50%"));
+        assert!(out.contains("\\`**yes**\\`"));
+    }
+
+    #[test]
+    fn tracks_single_quoted_data_svg_in_html_block() {
+        let md = "<figure><img src='data:image/svg+xml;utf8,<svg></svg>' /></figure>";
+        let (out, svgs) = preprocess_markdown_tracked(md, None);
+        assert!(out.contains("mdpeek-data://svg_"));
+        assert_eq!(svgs.len(), 1);
     }
 }

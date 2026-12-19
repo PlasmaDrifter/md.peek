@@ -16,9 +16,9 @@ use eframe::egui::load::{
 };
 use egui_extras::loaders::svg_loader::SvgLoader;
 
-pub use html::render_html_block;
+pub use html::{HtmlRenderContext, InlineSvgCache, render_html_block};
 pub use mermaid::render_mermaid_block;
-pub use preprocess::preprocess_markdown;
+pub use preprocess::preprocess_markdown_tracked;
 pub use sync::{
     char_range_to_byte_range, map_editor_selection_to_rendered, map_reader_selection_to_editor,
 };
@@ -166,7 +166,7 @@ pub(crate) fn register_data_svg(payload: &str) -> String {
 }
 
 /// Retain only SVG payloads referenced by the current document to prevent unbounded cache growth.
-pub(crate) fn prune_data_svgs(active: &HashSet<String>) {
+pub fn prune_data_svgs(active: &HashSet<String>) {
     if let Ok(mut guard) = data_svg_store().lock() {
         guard.retain(|k, _| active.contains(k));
     }

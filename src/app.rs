@@ -13,25 +13,29 @@ use std::time::{Duration, Instant};
 use eframe::egui::text::{CCursor, CharIndex, LayoutJob};
 use eframe::egui::text_selection::LabelSelectionState;
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, FontFamily, FontId, Key, Layout, Modifiers, OutputCommand,
-    Pos2, Rect, ResizeDirection, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
-    TextFormat, Vec2, ViewportCommand,
+    self, Align, Align2, Color32, CornerRadius, Event, FontFamily, FontId, Key, Layout, Modifiers,
+    MouseWheelUnit, OutputCommand, Pos2, Rect, ResizeDirection, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, TextEdit, TextFormat, Vec2, ViewportCommand,
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::markdown::{
-    char_range_to_byte_range, install_data_svg_loader, map_editor_selection_to_rendered,
-    map_reader_selection_to_editor, preprocess_markdown, render_html_block, render_mermaid_block,
+    HtmlRenderContext, InlineSvgCache, char_range_to_byte_range, install_data_svg_loader,
+    map_editor_selection_to_rendered, map_reader_selection_to_editor, preprocess_markdown_tracked,
+    prune_data_svgs, render_html_block, render_mermaid_block,
 };
 
 use crate::settings::{
     DEFAULT_SCROLL_LINES, FontStyle, MAX_FONT_SIZE, MAX_SCROLL_LINES, MAX_ZOOM, MIN_FONT_SIZE,
-    MIN_SCROLL_LINES, MIN_ZOOM, Settings, save_settings,
+    MIN_SCROLL_LINES, MIN_ZOOM, Settings, atomic_write_file, save_settings,
 };
-use crate::themes::{THEMES, apply_typography, get_theme, install_system_fonts, next_theme_key};
+use crate::themes::{
+    THEMES, apply_typography, effective_font_size, get_theme, install_system_fonts, next_theme_key,
+};
 
 const RESIZE_MARGIN: f32 = 8.0;
+const SETTINGS_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
 fn reader_viewer_id() -> egui::Id {
     egui::Id::unique("mdpeek_reader_viewer")
@@ -41,6 +45,9 @@ fn reader_viewer_id() -> egui::Id {
 struct ReaderSelectionBridge {
     editor_widget_id: Option<egui::Id>,
     settled_selection: Option<(String, bool)>,
+    suppressed_copy_text: Option<String>,
+    wheel_zoom_accum: f32,
+    pending_zoom_steps: i32,
 }
 
 struct ReaderSelectionPlugin {
@@ -58,25 +65,82 @@ impl egui::Plugin for ReaderSelectionPlugin {
         "mdpeek::ReaderSelectionPlugin"
     }
 
+    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        let mut steps = 0_i32;
+        let mut point_delta = 0.0_f32;
+        input.events.retain(|ev| {
+            if let Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } = ev
+                && (modifiers.ctrl || modifiers.command)
+                && delta.y != 0.0
+            {
+                match unit {
+                    MouseWheelUnit::Line | MouseWheelUnit::Page => {
+                        steps += if delta.y > 0.0 { 1 } else { -1 };
+                    }
+                    MouseWheelUnit::Point => {
+                        point_delta += delta.y;
+                    }
+                }
+                return false;
+            }
+            true
+        });
+
+        if (steps != 0 || point_delta != 0.0)
+            && let Ok(mut bridge) = self.bridge.lock()
+        {
+            bridge.pending_zoom_steps += steps;
+            if point_delta != 0.0 {
+                bridge.wheel_zoom_accum += point_delta / 40.0;
+                let whole = bridge.wheel_zoom_accum.trunc() as i32;
+                if whole != 0 {
+                    bridge.pending_zoom_steps += whole;
+                    bridge.wheel_zoom_accum -= whole as f32;
+                }
+            }
+        }
+    }
+
     fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
         let focused_id = ctx.memory(|m| m.focused());
         let has_label_sel = ctx.plugin::<LabelSelectionState>().lock().has_selection();
-        let editor_focused = self
+        let (editor_focused, suppressed_copy) = self
             .bridge
             .lock()
             .ok()
-            .and_then(|b| b.editor_widget_id)
-            .is_some_and(|eid| focused_id == Some(eid));
+            .map(|mut b| {
+                let ef = b
+                    .editor_widget_id
+                    .is_some_and(|eid| focused_id == Some(eid));
+                let sup = b.suppressed_copy_text.take();
+                (ef, sup)
+            })
+            .unwrap_or((false, None));
 
-        if editor_focused && !has_label_sel {
+        if editor_focused && !has_label_sel && suppressed_copy.is_none() {
             return;
         }
 
         let mut selected = None;
         for cmd in &output.platform_output.commands {
             match cmd {
-                OutputCommand::TextSelectionSettled(text) | OutputCommand::CopyText(text) => {
-                    selected = Some(text.clone());
+                OutputCommand::TextSelectionSettled(text) => {
+                    if !editor_focused || has_label_sel {
+                        selected = Some(text.clone());
+                    }
+                }
+                OutputCommand::CopyText(text) => {
+                    if suppressed_copy.as_deref() == Some(text.as_str()) {
+                        continue;
+                    }
+                    if !editor_focused || has_label_sel {
+                        selected = Some(text.clone());
+                    }
                 }
                 _ => {}
             }
@@ -205,16 +269,30 @@ enum ViewMode {
     Edit,
 }
 
+#[derive(Debug, Clone)]
+enum PendingDiscardAction {
+    Open(PathBuf),
+    OpenDialog,
+    NewFile,
+    Close,
+}
+
 /// Main `eframe::App` state for `mdpeek`.
 pub struct MdPeekApp {
     settings: Settings,
+    settings_save_due: Option<Instant>,
     mode: ViewMode,
     current_file: Option<PathBuf>,
+    watched_file: Option<PathBuf>,
     markdown: String,
     rendered_markdown: String,
+    rendered_dirty: bool,
     dirty: bool,
+    allow_close: bool,
+    pending_discard: Option<PendingDiscardAction>,
     cache: CommonMarkCache,
     details_cache: Rc<RefCell<Option<CommonMarkCache>>>,
+    inline_svg_cache: Rc<RefCell<InlineSvgCache>>,
     status_msg: Option<(String, Instant)>,
     watcher: Option<RecommendedWatcher>,
     watch_rx: Option<Receiver<PathBuf>>,
@@ -224,6 +302,7 @@ pub struct MdPeekApp {
     style_dirty: bool,
     did_show: bool,
     reader_selection_bridge: Arc<Mutex<ReaderSelectionBridge>>,
+    cached_editor_widget_id: Option<egui::Id>,
     prev_label_has_selection: bool,
     reader_highlight_from_label: bool,
     editor_selection_raw: Option<Range<usize>>,
@@ -254,20 +333,25 @@ impl MdPeekApp {
         let (initial_md, initial_rendered) = if initial_file.is_some() {
             (String::new(), String::new())
         } else {
-            (
-                WELCOME_MARKDOWN.to_owned(),
-                preprocess_markdown(WELCOME_MARKDOWN, None),
-            )
+            let (rendered, active_svgs) = preprocess_markdown_tracked(WELCOME_MARKDOWN, None);
+            prune_data_svgs(&active_svgs);
+            (WELCOME_MARKDOWN.to_owned(), rendered)
         };
         let mut app = Self {
             settings,
+            settings_save_due: None,
             mode: ViewMode::Read,
             current_file: None,
+            watched_file: None,
             markdown: initial_md,
             rendered_markdown: initial_rendered,
+            rendered_dirty: false,
             dirty: false,
+            allow_close: false,
+            pending_discard: None,
             cache: CommonMarkCache::default(),
             details_cache: Rc::new(RefCell::new(None)),
+            inline_svg_cache: Rc::new(RefCell::new(InlineSvgCache::new())),
             status_msg: None,
             watcher: None,
             watch_rx: None,
@@ -277,6 +361,7 @@ impl MdPeekApp {
             style_dirty: true,
             did_show: false,
             reader_selection_bridge,
+            cached_editor_widget_id: None,
             prev_label_has_selection: false,
             reader_highlight_from_label: false,
             editor_selection_raw: None,
@@ -289,14 +374,32 @@ impl MdPeekApp {
 
         app.apply_visuals_and_typography(&cc.egui_ctx);
         if let Some(path) = initial_file {
-            app.open_file(&path);
+            app.open_file(&path, &cc.egui_ctx);
         }
         app
     }
 
     fn refresh_rendered_markdown(&mut self) {
         let doc_dir = self.current_file.as_deref().and_then(Path::parent);
-        self.rendered_markdown = preprocess_markdown(&self.markdown, doc_dir);
+        let (rendered, active_svgs) = preprocess_markdown_tracked(&self.markdown, doc_dir);
+        prune_data_svgs(&active_svgs);
+        self.rendered_markdown = rendered;
+        self.rendered_dirty = false;
+    }
+
+    fn set_mode(&mut self, mode: ViewMode) {
+        self.mode = mode;
+        if mode != ViewMode::Edit && self.rendered_dirty {
+            self.refresh_rendered_markdown();
+        }
+    }
+
+    fn copy_raw_markdown(&mut self, ctx: &egui::Context) {
+        if let Ok(mut bridge) = self.reader_selection_bridge.lock() {
+            bridge.suppressed_copy_text = Some(self.markdown.clone());
+        }
+        ctx.copy_text(self.markdown.clone());
+        self.flash_status("Copied raw Markdown");
     }
 
     fn apply_visuals_and_typography(&mut self, ctx: &egui::Context) {
@@ -308,13 +411,15 @@ impl MdPeekApp {
         };
         ctx.set_theme(egui_theme);
         ctx.set_visuals_of(egui_theme, theme.to_visuals());
-        let zoomed_font_size = self.settings.font_size * self.settings.zoom_factor;
         apply_typography(
             ctx,
             egui_theme,
-            zoomed_font_size,
+            self.settings.font_size,
+            self.settings.zoom_factor,
             self.settings.font_style,
         );
+        let zoomed_font_size =
+            effective_font_size(self.settings.font_size, self.settings.zoom_factor);
         let base_line_px = zoomed_font_size * 1.62;
         ctx.options_mut(|o| {
             // 3 lines as baseline when wheel_scroll_multiplier = scroll_lines / 3.0
@@ -347,15 +452,20 @@ impl MdPeekApp {
         }
     }
 
-    fn start_watching(&mut self, path: &Path) {
+    fn start_watching(&mut self, path: &Path, ctx: &egui::Context) {
+        if self.watched_file.as_deref() == Some(path) {
+            return;
+        }
         let target = path.to_path_buf();
+        let repaint_ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
         let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(event) = res
                 && matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_))
                 && event.paths.iter().any(|p| p == &target)
+                && tx.send(target.clone()).is_ok()
             {
-                let _ = tx.send(target.clone());
+                repaint_ctx.request_repaint();
             }
         });
         if let Ok(mut w) = watcher {
@@ -364,6 +474,7 @@ impl MdPeekApp {
             }
             self.watcher = Some(w);
             self.watch_rx = Some(rx);
+            self.watched_file = Some(path.to_path_buf());
         }
     }
 
@@ -389,14 +500,21 @@ impl MdPeekApp {
         }
         if let Ok(text) = fs::read_to_string(&path) {
             self.markdown = text;
-            self.dirty = false;
+            self.clear_cross_highlights();
+            if let Some(dc) = self.details_cache.borrow_mut().as_mut() {
+                dc.clear_viewers();
+            }
+            self.inline_svg_cache.borrow_mut().clear();
             self.refresh_rendered_markdown();
         }
     }
 
     fn reset_doc_caches(&mut self) {
-        self.cache = CommonMarkCache::default();
-        *self.details_cache.borrow_mut() = None;
+        self.cache.clear_viewers();
+        if let Some(dc) = self.details_cache.borrow_mut().as_mut() {
+            dc.clear_viewers();
+        }
+        self.inline_svg_cache.borrow_mut().clear();
         self.clear_cross_highlights();
     }
 
@@ -465,10 +583,74 @@ impl MdPeekApp {
     fn apply_and_save_style(&mut self) {
         self.settings.normalize();
         self.style_dirty = true;
+        self.settings_save_due = None;
         let _ = save_settings(&self.settings, None);
     }
 
-    fn open_file(&mut self, path: &Path) {
+    fn apply_and_schedule_style_save(&mut self) {
+        self.settings.normalize();
+        self.style_dirty = true;
+        self.settings_save_due = Some(Instant::now() + SETTINGS_SAVE_DEBOUNCE);
+    }
+
+    fn flush_pending_settings_save(&mut self, ctx: &egui::Context) {
+        let Some(due) = self.settings_save_due else {
+            return;
+        };
+        if Instant::now() >= due {
+            self.settings_save_due = None;
+            let _ = save_settings(&self.settings, None);
+        } else {
+            ctx.request_repaint_after(due.saturating_duration_since(Instant::now()));
+        }
+    }
+
+    fn request_open_file(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.dirty {
+            self.pending_discard = Some(PendingDiscardAction::Open(path));
+        } else {
+            self.open_file(&path, ctx);
+        }
+    }
+
+    fn request_open_dialog(&mut self, ctx: &egui::Context) {
+        if self.dirty {
+            self.pending_discard = Some(PendingDiscardAction::OpenDialog);
+        } else {
+            self.open_file_dialog(ctx);
+        }
+    }
+
+    fn request_new_file(&mut self) {
+        if self.dirty {
+            self.pending_discard = Some(PendingDiscardAction::NewFile);
+        } else {
+            self.new_file();
+        }
+    }
+
+    fn request_close(&mut self, ctx: &egui::Context) {
+        if self.dirty {
+            self.pending_discard = Some(PendingDiscardAction::Close);
+        } else {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+    }
+
+    fn execute_discard_action(&mut self, action: PendingDiscardAction, ctx: &egui::Context) {
+        match action {
+            PendingDiscardAction::Open(path) => self.open_file(&path, ctx),
+            PendingDiscardAction::OpenDialog => self.open_file_dialog(ctx),
+            PendingDiscardAction::NewFile => self.new_file(),
+            PendingDiscardAction::Close => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn open_file(&mut self, path: &Path, ctx: &egui::Context) {
         let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         match fs::read_to_string(&resolved) {
             Ok(text) => {
@@ -478,7 +660,8 @@ impl MdPeekApp {
                 self.current_file = Some(resolved.clone());
                 self.reset_doc_caches();
                 self.refresh_rendered_markdown();
-                self.start_watching(&resolved);
+                self.start_watching(&resolved, ctx);
+                self.settings_save_due = None;
                 let _ = save_settings(&self.settings, None);
             }
             Err(err) => {
@@ -487,7 +670,7 @@ impl MdPeekApp {
         }
     }
 
-    fn open_file_dialog(&mut self) {
+    fn open_file_dialog(&mut self, ctx: &egui::Context) {
         let mut dialog = rfd::FileDialog::new()
             .add_filter("Markdown", &["md", "markdown", "txt"])
             .add_filter("All Files", &["*"]);
@@ -495,24 +678,26 @@ impl MdPeekApp {
             dialog = dialog.set_directory(dir);
         }
         if let Some(path) = dialog.pick_file() {
-            self.open_file(&path);
+            self.open_file(&path, ctx);
         }
     }
 
     fn new_file(&mut self) {
         self.watcher = None;
         self.watch_rx = None;
+        self.watched_file = None;
         self.current_file = None;
         self.markdown.clear();
         self.rendered_markdown.clear();
+        self.rendered_dirty = false;
         self.dirty = false;
         self.reset_doc_caches();
         if self.mode == ViewMode::Read {
-            self.mode = ViewMode::Split;
+            self.set_mode(ViewMode::Split);
         }
     }
 
-    fn save_file(&mut self, save_as: bool) {
+    fn save_file(&mut self, save_as: bool, ctx: &egui::Context) -> bool {
         let target = if !save_as && let Some(path) = &self.current_file {
             path.clone()
         } else {
@@ -523,36 +708,43 @@ impl MdPeekApp {
                 dialog = dialog.set_directory(dir);
             }
             let Some(chosen) = dialog.save_file() else {
-                return;
+                return false;
             };
             chosen
         };
 
         self.last_save_at = Some(Instant::now());
-        match fs::write(&target, &self.markdown) {
+        match atomic_write_file(&target, self.markdown.as_bytes()) {
             Ok(()) => {
                 let resolved = fs::canonicalize(&target).unwrap_or(target);
                 self.dirty = false;
                 self.settings.last_dir = resolved.parent().map(Path::to_path_buf);
                 self.current_file = Some(resolved.clone());
-                self.refresh_rendered_markdown();
-                self.start_watching(&resolved);
+                if self.mode != ViewMode::Edit {
+                    self.refresh_rendered_markdown();
+                } else {
+                    self.rendered_dirty = true;
+                }
+                self.start_watching(&resolved, ctx);
+                self.settings_save_due = None;
                 let _ = save_settings(&self.settings, None);
                 let name = resolved
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("file");
                 self.flash_status(format!("Saved {name}"));
+                true
             }
             Err(err) => {
                 self.flash_status(format!("Save error: {err}"));
+                false
             }
         }
     }
 
     fn adjust_zoom(&mut self, delta: f32) {
         self.settings.zoom_factor = (self.settings.zoom_factor + delta).clamp(MIN_ZOOM, MAX_ZOOM);
-        self.apply_and_save_style();
+        self.apply_and_schedule_style_save();
         self.flash_status(format!(
             "Zoom {}%",
             (self.settings.zoom_factor * 100.0).round()
@@ -561,14 +753,14 @@ impl MdPeekApp {
 
     fn reset_zoom(&mut self) {
         self.settings.zoom_factor = 1.0;
-        self.apply_and_save_style();
+        self.apply_and_schedule_style_save();
         self.flash_status("Zoom 100%");
     }
 
     fn adjust_font_size(&mut self, delta: f32) {
         self.settings.font_size =
             (self.settings.font_size + delta).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
-        self.apply_and_save_style();
+        self.apply_and_schedule_style_save();
         self.flash_status(format!("Font {}px", self.settings.font_size.round()));
     }
 
@@ -597,24 +789,22 @@ impl MdPeekApp {
             .map(|f| f.path().to_path_buf())
             .find(|p| p.is_file())
         {
-            self.open_file(&file);
+            self.request_open_file(file, ctx);
         }
 
-        // Ctrl + Wheel zoom & Alt + Left-Drag window move
-        let (ctrl_scroll, alt_drag_start) = ctx.input(|i| {
-            let zoom_delta = if i.modifiers.ctrl {
-                i.smooth_scroll_delta.y
-            } else {
-                0.0
-            };
-            let alt_drag = i.modifiers.alt && i.pointer.primary_pressed();
-            (zoom_delta, alt_drag)
-        });
-        if ctrl_scroll > 0.0 {
-            self.adjust_zoom(0.1);
-        } else if ctrl_scroll < 0.0 {
-            self.adjust_zoom(-0.1);
+        // Ctrl + Wheel zoom captured in `ReaderSelectionPlugin::input_hook`
+        let zoom_steps = self
+            .reader_selection_bridge
+            .lock()
+            .ok()
+            .map(|mut b| std::mem::take(&mut b.pending_zoom_steps))
+            .unwrap_or(0);
+        if zoom_steps != 0 {
+            self.adjust_zoom(zoom_steps as f32 * 0.1);
         }
+
+        // Alt + Left-Drag window move
+        let alt_drag_start = ctx.input(|i| i.modifiers.alt && i.pointer.primary_pressed());
         if alt_drag_start {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
@@ -624,26 +814,33 @@ impl MdPeekApp {
         let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let cmd_alt = Modifiers::COMMAND | Modifiers::ALT;
 
+        if self.pending_discard.is_some() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.pending_discard = None;
+            }
+            return;
+        }
+
         if ctx.input_mut(|i| i.consume_key(cmd, Key::O)) {
-            self.open_file_dialog();
+            self.request_open_dialog(ctx);
         }
         if ctx.input_mut(|i| i.consume_key(cmd, Key::N)) {
-            self.new_file();
+            self.request_new_file();
         }
         if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::S)) {
-            self.save_file(true);
+            self.save_file(true, ctx);
         } else if ctx.input_mut(|i| i.consume_key(cmd, Key::S)) {
-            self.save_file(false);
+            self.save_file(false, ctx);
         }
         if ctx.input_mut(|i| i.consume_key(cmd, Key::E)) {
-            self.mode = match self.mode {
+            let next_mode = match self.mode {
                 ViewMode::Read => ViewMode::Split,
                 ViewMode::Split | ViewMode::Edit => ViewMode::Read,
             };
+            self.set_mode(next_mode);
         }
         if ctx.input_mut(|i| i.consume_key(cmd_shift, Key::C) || i.consume_key(cmd_alt, Key::C)) {
-            ctx.copy_text(self.markdown.clone());
-            self.flash_status("Copied raw Markdown");
+            self.copy_raw_markdown(ctx);
         }
         if ctx.input_mut(|i| i.consume_key(cmd, Key::Plus) || i.consume_key(cmd, Key::Equals)) {
             self.adjust_zoom(0.1);
@@ -665,6 +862,7 @@ impl MdPeekApp {
         }
         if ctx.input_mut(|i| i.consume_key(cmd, Key::B)) {
             self.settings.show_toolbar = !self.settings.show_toolbar;
+            self.settings_save_due = None;
             let _ = save_settings(&self.settings, None);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F11)) {
@@ -672,7 +870,7 @@ impl MdPeekApp {
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
         }
         if ctx.input_mut(|i| i.consume_key(cmd, Key::Q) || i.consume_key(cmd, Key::W)) {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            self.request_close(ctx);
         }
     }
 
@@ -706,8 +904,7 @@ impl MdPeekApp {
 
     fn draw_options_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if ui.button("Copy Markdown\tCtrl+Shift+C").clicked() {
-            ctx.copy_text(self.markdown.clone());
-            self.flash_status("Copied raw Markdown");
+            self.copy_raw_markdown(ctx);
             ui.close();
         }
         ui.separator();
@@ -719,22 +916,22 @@ impl MdPeekApp {
                 (ViewMode::Edit, "Edit Only"),
             ] {
                 if ui.selectable_label(self.mode == mode, label).clicked() {
-                    self.mode = mode;
+                    self.set_mode(mode);
                     ui.close();
                 }
             }
         });
 
         if ui.button("New File\tCtrl+N").clicked() {
-            self.new_file();
+            self.request_new_file();
             ui.close();
         }
         if (self.mode != ViewMode::Read || self.dirty) && ui.button("Save\tCtrl+S").clicked() {
-            self.save_file(false);
+            self.save_file(false, ctx);
             ui.close();
         }
         if ui.button("Save As...\tCtrl+Shift+S").clicked() {
-            self.save_file(true);
+            self.save_file(true, ctx);
             ui.close();
         }
 
@@ -898,7 +1095,7 @@ impl MdPeekApp {
                 let row_size = Vec2::new(ui.available_width(), 24.0);
                 ui.allocate_ui_with_layout(row_size, Layout::left_to_right(Align::Center), |ui| {
                     if ui.button("Open").clicked() {
-                        self.open_file_dialog();
+                        self.request_open_dialog(&ctx);
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -911,7 +1108,7 @@ impl MdPeekApp {
                         .on_hover_text("Close (Ctrl+Q)")
                         .clicked()
                         {
-                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                            self.request_close(&ctx);
                         }
                         if window_control_button(
                             ui,
@@ -952,11 +1149,12 @@ impl MdPeekApp {
                             .on_hover_text("Toggle editor (Ctrl+E)")
                             .clicked()
                         {
-                            self.mode = if editing {
+                            let next = if editing {
                                 ViewMode::Read
                             } else {
                                 ViewMode::Split
                             };
+                            self.set_mode(next);
                         }
 
                         if editing {
@@ -966,13 +1164,16 @@ impl MdPeekApp {
                                 .on_hover_text("Save (Ctrl+S)")
                                 .clicked()
                             {
-                                self.save_file(false);
+                                self.save_file(false, &ctx);
                             }
                         }
 
                         if let Some((msg, at)) = &self.status_msg {
-                            if at.elapsed() < Duration::from_secs(2) {
+                            let elapsed = at.elapsed();
+                            let ttl = Duration::from_secs(2);
+                            if elapsed < ttl {
                                 ui.label(RichText::new(msg).color(theme.accent).strong());
+                                ctx.request_repaint_after(ttl.saturating_sub(elapsed));
                             } else {
                                 self.status_msg = None;
                             }
@@ -996,6 +1197,7 @@ impl MdPeekApp {
     }
 
     fn draw_reader_pane(&mut self, ui: &mut egui::Ui, theme_bg: Color32) {
+        let zoom_factor = self.settings.zoom_factor;
         let avail_w = ui.available_width();
         let side_pad = (avail_w * 0.06).clamp(28.0, 80.0);
         let scroll_scale = self.settings.scroll_lines as f32 / 3.0;
@@ -1028,7 +1230,7 @@ impl MdPeekApp {
             .auto_shrink([false, false])
             .wheel_scroll_multiplier(Vec2::new(1.0, scroll_scale))
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 12.0);
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 12.0) * zoom_factor.clamp(0.6, 2.5);
                 // Match horizontal_wrapped initial row height to body row height so list
                 // numbers/bullets align horizontally with item text.
                 ui.spacing_mut().interact_size.y = ui.text_style_height(&egui::TextStyle::Body);
@@ -1047,13 +1249,22 @@ impl MdPeekApp {
                             .and_then(Path::parent)
                             .map(Path::to_path_buf);
                         let details_cache = Rc::clone(&self.details_cache);
+                        let svg_cache = Rc::clone(&self.inline_svg_cache);
+                        let html_hl_bg = active_range.as_ref().map(|_| hl_bg);
                         let html_cb = move |ui: &mut egui::Ui, html: &str| {
                             let mut dc = details_cache.borrow_mut();
                             let cache_mut = dc.get_or_insert_with(CommonMarkCache::default);
-                            render_html_block(ui, html, doc_dir.as_deref(), cache_mut, theme);
+                            let render_ctx = HtmlRenderContext {
+                                doc_dir: doc_dir.clone(),
+                                theme,
+                                zoom_factor,
+                                svg_cache: Rc::clone(&svg_cache),
+                                highlight_bg: html_hl_bg,
+                            };
+                            render_html_block(ui, html, cache_mut, &render_ctx);
                         };
                         let mermaid_cb = move |ui: &mut egui::Ui, code: String| {
-                            render_mermaid_block(ui, &code, theme);
+                            render_mermaid_block(ui, &code, theme, zoom_factor);
                         };
                         CommonMarkViewer::new()
                             .syntax_theme_dark("base16-eighties.dark")
@@ -1094,7 +1305,8 @@ impl MdPeekApp {
     }
 
     fn draw_editor_pane(&mut self, ui: &mut egui::Ui, theme_surface: Color32, theme_text: Color32) {
-        let font_size = (self.settings.font_size * self.settings.zoom_factor * 0.92).round();
+        let zoomed_font = effective_font_size(self.settings.font_size, self.settings.zoom_factor);
+        let font_size = (zoomed_font * 0.88).round();
         let font_id = FontId::monospace(font_size);
         let avail_h = ui.available_height();
         let line_h = (font_size * 1.48).max(14.0);
@@ -1170,8 +1382,11 @@ impl MdPeekApp {
 
                 let output = edit.show(ui);
                 text_changed = output.response.changed();
-                if let Ok(mut bridge) = self.reader_selection_bridge.lock() {
-                    bridge.editor_widget_id = Some(output.response.id);
+                if self.cached_editor_widget_id != Some(output.response.id) {
+                    self.cached_editor_widget_id = Some(output.response.id);
+                    if let Ok(mut bridge) = self.reader_selection_bridge.lock() {
+                        bridge.editor_widget_id = Some(output.response.id);
+                    }
                 }
 
                 if scroll_to_hl && let Some(ref hl) = reader_hl {
@@ -1203,7 +1418,11 @@ impl MdPeekApp {
 
         if text_changed {
             self.dirty = true;
-            self.refresh_rendered_markdown();
+            if self.mode == ViewMode::Split {
+                self.refresh_rendered_markdown();
+            } else {
+                self.rendered_dirty = true;
+            }
             self.reader_to_editor_highlight = None;
             self.reader_highlight_from_label = false;
         }
@@ -1222,6 +1441,72 @@ impl MdPeekApp {
             }
         }
     }
+
+    fn draw_discard_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.pending_discard.clone() else {
+            return;
+        };
+        let theme = *get_theme(&self.settings.theme);
+        let mut choice: Option<u8> = None;
+
+        egui::Window::new("Unsaved Changes")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.surface)
+                    .stroke(Stroke::new(1.0, theme.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                let ui_font = FontId::new(13.0, FontFamily::Name("Ui".into()));
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Body, ui_font.clone());
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Button, ui_font);
+                ui.label(
+                    RichText::new("You have unsaved edits. What would you like to do?")
+                        .color(theme.text),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(RichText::new("Save").color(theme.accent).strong())
+                        .clicked()
+                    {
+                        choice = Some(1);
+                    }
+                    if ui.button("Discard").clicked() {
+                        choice = Some(2);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some(3);
+                    }
+                });
+            });
+
+        match choice {
+            Some(1) => {
+                if self.save_file(false, ctx) {
+                    self.pending_discard = None;
+                    self.execute_discard_action(action, ctx);
+                }
+            }
+            Some(2) => {
+                self.dirty = false;
+                self.pending_discard = None;
+                self.execute_discard_action(action, ctx);
+            }
+            Some(3) => {
+                self.pending_discard = None;
+            }
+            _ => {}
+        }
+    }
 }
 
 impl eframe::App for MdPeekApp {
@@ -1232,6 +1517,22 @@ impl eframe::App for MdPeekApp {
             // hidden and skips painting until visible.
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         }
+
+        let (vp_max, vp_full, close_req) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.maximized, vp.fullscreen, vp.close_requested())
+        });
+        if let Some(m) = vp_max {
+            self.maximized = m;
+        }
+        if let Some(f) = vp_full {
+            self.fullscreen = f;
+        }
+        if close_req && self.dirty && !self.allow_close {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.pending_discard = Some(PendingDiscardAction::Close);
+        }
+        self.flush_pending_settings_save(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1289,9 +1590,12 @@ impl eframe::App for MdPeekApp {
                     self.draw_reader_pane(ui, theme.bg);
                 }
             });
+
+        self.draw_discard_dialog(&ctx);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.settings_save_due = None;
         let _ = save_settings(&self.settings, None);
     }
 }

@@ -2,8 +2,8 @@
 
 use std::fs;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui::style::CodeVisuals;
 use eframe::egui::{
@@ -11,6 +11,14 @@ use eframe::egui::{
 };
 
 use crate::settings::FontStyle;
+
+pub const MIN_EFFECTIVE_FONT_SIZE: f32 = 8.0;
+pub const MAX_EFFECTIVE_FONT_SIZE: f32 = 72.0;
+
+/// Compute clamped document/editor font size from base font size and zoom factor.
+pub fn effective_font_size(font_size: f32, zoom_factor: f32) -> f32 {
+    (font_size * zoom_factor).clamp(MIN_EFFECTIVE_FONT_SIZE, MAX_EFFECTIVE_FONT_SIZE)
+}
 
 /// Color palette for the native UI and rendered Markdown.
 #[derive(Debug, Clone, Copy)]
@@ -100,7 +108,7 @@ impl Theme {
 
         visuals.code = CodeVisuals {
             bg_color: self.surface_alt,
-            stroke: Stroke::new(0.0, Color32::TRANSPARENT),
+            stroke: Stroke::NONE,
             text_color: Some(self.text),
             corner_radius: CornerRadius::same(4),
             ..visuals.code
@@ -330,7 +338,7 @@ fn find_sfnt_table(data: &[u8], tag: &[u8; 4]) -> Option<(usize, usize)> {
                 data[entry + 14],
                 data[entry + 15],
             ]) as usize;
-            if offset + len <= data.len() {
+            if offset.checked_add(len).is_some_and(|end| end <= data.len()) {
                 return Some((offset, len));
             }
         }
@@ -462,7 +470,47 @@ fn drop_unused_builtins(fonts: &mut FontDefinitions, names: &[&str]) {
     }
 }
 
+static SERIF_FONT_TRIED: AtomicBool = AtomicBool::new(false);
 static SERIF_FONT_LOADED: AtomicBool = AtomicBool::new(false);
+
+fn base_fonts_cache() -> &'static Mutex<Option<FontDefinitions>> {
+    static CACHE: OnceLock<Mutex<Option<FontDefinitions>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn load_serif_into_definitions(fonts: &mut FontDefinitions) -> bool {
+    SERIF_FONT_TRIED.store(true, Ordering::Relaxed);
+    if let Some(mut bytes) = resolve_system_font(
+        "serif",
+        &[
+            "/usr/share/fonts/google-noto/NotoSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+        ],
+    ) {
+        apply_line_height_to_ttf(&mut bytes, 1.62);
+        register_named_family(fonts, "sys_serif", "Serif", bytes);
+        SERIF_FONT_LOADED.store(true, Ordering::Relaxed);
+        true
+    } else {
+        SERIF_FONT_LOADED.store(false, Ordering::Relaxed);
+        false
+    }
+}
+
+fn lazy_load_serif_font(ctx: &egui::Context) {
+    let cached = base_fonts_cache().lock().ok().and_then(|g| g.clone());
+    let Some(mut fonts) = cached else {
+        return;
+    };
+    if load_serif_into_definitions(&mut fonts) {
+        if let Ok(mut guard) = base_fonts_cache().lock() {
+            *guard = Some(fonts.clone());
+        }
+        ctx.set_fonts(fonts);
+    }
+}
 
 /// Install crisp system sans, bold heading, monospace, and (when active) serif fonts into `egui`.
 pub fn install_system_fonts(ctx: &egui::Context, font_style: FontStyle) {
@@ -512,21 +560,10 @@ pub fn install_system_fonts(ctx: &egui::Context, font_style: FontStyle) {
         register_named_family(&mut fonts, "sys_heading", "Heading", bytes);
     }
 
-    if font_style == FontStyle::Serif
-        && let Some(mut bytes) = resolve_system_font(
-            "serif",
-            &[
-                "/usr/share/fonts/google-noto/NotoSerif-Regular.ttf",
-                "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
-                "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
-                "/usr/share/fonts/TTF/DejaVuSerif.ttf",
-            ],
-        )
-    {
-        apply_line_height_to_ttf(&mut bytes, 1.62);
-        register_named_family(&mut fonts, "sys_serif", "Serif", bytes);
-        SERIF_FONT_LOADED.store(true, Ordering::Relaxed);
+    if font_style == FontStyle::Serif {
+        load_serif_into_definitions(&mut fonts);
     } else {
+        SERIF_FONT_TRIED.store(false, Ordering::Relaxed);
         SERIF_FONT_LOADED.store(false, Ordering::Relaxed);
     }
 
@@ -556,42 +593,54 @@ pub fn install_system_fonts(ctx: &egui::Context, font_style: FontStyle) {
         drop_unused_builtins(&mut fonts, &["Ubuntu-Light", "Hack"]);
     }
 
+    if let Ok(mut guard) = base_fonts_cache().lock() {
+        *guard = Some(fonts.clone());
+    }
     ctx.set_fonts(fonts);
 }
 
-/// Apply font size, family, and generous reading spacing to `egui::Context`.
+/// Apply font size, zoom-scaled spacing, family, and reading metrics to `egui::Context`.
 pub fn apply_typography(
     ctx: &egui::Context,
     egui_theme: egui::Theme,
     font_size: f32,
+    zoom_factor: f32,
     font_style: FontStyle,
 ) {
-    if font_style == FontStyle::Serif && !SERIF_FONT_LOADED.load(Ordering::Relaxed) {
-        install_system_fonts(ctx, FontStyle::Serif);
+    if font_style == FontStyle::Serif && !SERIF_FONT_TRIED.load(Ordering::Relaxed) {
+        lazy_load_serif_font(ctx);
     }
+    let use_serif = font_style == FontStyle::Serif && SERIF_FONT_LOADED.load(Ordering::Relaxed);
     let mut style = (*ctx.style_of(egui_theme)).clone();
-    let body_family = match font_style {
-        FontStyle::Sans => FontFamily::Proportional,
-        FontStyle::Serif => FontFamily::Name("Serif".into()),
-        FontStyle::Mono => FontFamily::Monospace,
+    let body_family = if use_serif {
+        FontFamily::Name("Serif".into())
+    } else if font_style == FontStyle::Mono {
+        FontFamily::Monospace
+    } else {
+        FontFamily::Proportional
     };
-    let heading_family = match font_style {
-        FontStyle::Sans => FontFamily::Name("Heading".into()),
-        FontStyle::Serif => FontFamily::Name("Serif".into()),
-        FontStyle::Mono => FontFamily::Monospace,
+    let heading_family = if use_serif {
+        FontFamily::Name("Serif".into())
+    } else if font_style == FontStyle::Mono {
+        FontFamily::Monospace
+    } else {
+        FontFamily::Name("Heading".into())
     };
+
+    let scaled_font = effective_font_size(font_size, zoom_factor);
+    let spacing_scale = zoom_factor.clamp(0.6, 2.5);
 
     style.text_styles.insert(
         egui::TextStyle::Body,
-        egui::FontId::new(font_size, body_family),
+        egui::FontId::new(scaled_font, body_family),
     );
     style.text_styles.insert(
         egui::TextStyle::Heading,
-        egui::FontId::new((font_size * 1.95).round(), heading_family),
+        egui::FontId::new((scaled_font * 1.95).round(), heading_family),
     );
     style.text_styles.insert(
         egui::TextStyle::Monospace,
-        egui::FontId::new((font_size * 0.88).round(), FontFamily::Monospace),
+        egui::FontId::new((scaled_font * 0.88).round(), FontFamily::Monospace),
     );
     let ui_family = FontFamily::Name("Ui".into());
     style.text_styles.insert(
@@ -602,8 +651,8 @@ pub fn apply_typography(
         .text_styles
         .insert(egui::TextStyle::Small, egui::FontId::new(11.5, ui_family));
 
-    style.spacing.item_spacing = Vec2::new(6.0, 11.0);
-    style.spacing.indent = 22.0;
+    style.spacing.item_spacing = Vec2::new(6.0, 11.0) * spacing_scale;
+    style.spacing.indent = 22.0 * spacing_scale;
 
     ctx.set_style_of(egui_theme, style);
 }
@@ -649,6 +698,23 @@ mod tests {
         assert_eq!(read_i16_be(&ttf, 74), Some(1125));
         assert_eq!(read_i16_be(&ttf, 76), Some(-525));
         assert_eq!(read_i16_be(&ttf, 78), Some(0));
+    }
+
+    #[test]
+    fn find_sfnt_table_rejects_overflowing_bounds() {
+        let mut ttf = vec![0_u8; 32];
+        ttf[5] = 1;
+        ttf[12..16].copy_from_slice(b"head");
+        ttf[20..24].copy_from_slice(&u32::MAX.to_be_bytes());
+        ttf[24..28].copy_from_slice(&16_u32.to_be_bytes());
+        assert_eq!(find_sfnt_table(&ttf, b"head"), None);
+    }
+
+    #[test]
+    fn effective_font_size_clamps_extremes() {
+        assert_eq!(effective_font_size(10.0, 0.5), MIN_EFFECTIVE_FONT_SIZE);
+        assert_eq!(effective_font_size(36.0, 3.0), MAX_EFFECTIVE_FONT_SIZE);
+        assert_eq!(effective_font_size(16.0, 1.25), 20.0);
     }
 
     #[test]
