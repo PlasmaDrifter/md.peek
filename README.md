@@ -43,6 +43,12 @@ Because `mdpeek` compiles to a single native binary and renders directly via Ope
 
 ![mdpeek Gruvbox Dark Split Editor](assets/screenshots/gruvbox-split-editor.jpg)
 
+### Theme-Matched `.md` File Icons
+
+Choose `System Default`, `Match App Theme`, or any of the 10 theme icons under `Options -> .md File Icon`:
+
+![mdpeek Theme-Matched .md File Icons](assets/screenshots/theme-file-icons.png)
+
 ## Display Backend Note (XWayland vs. Native Wayland)
 
 Both `wayland` and `x11` backends are compiled in. By default, when an X11/XWayland `DISPLAY` is available, `mdpeek` starts on XWayland so file drag-and-drop works (`winit 0.30.13` does not yet implement `DroppedFile` on its Wayland backend).
