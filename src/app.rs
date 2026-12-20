@@ -20,6 +20,9 @@ use eframe::egui::{
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::file_icons::{
+    FILE_ICON_MATCH, FILE_ICON_SYSTEM, apply_file_icon_async, file_icon_label,
+};
 use crate::markdown::{
     HtmlRenderContext, InlineSvgCache, char_range_to_byte_range, install_data_svg_loader,
     map_editor_selection_to_rendered, map_reader_selection_to_editor, preprocess_markdown_tracked,
@@ -773,6 +776,24 @@ impl MdPeekApp {
     fn set_theme(&mut self, key: &str) {
         self.settings.theme = key.to_owned();
         self.apply_and_save_style();
+        if self.settings.file_icon_theme == FILE_ICON_MATCH {
+            apply_file_icon_async(FILE_ICON_MATCH.to_owned(), self.settings.theme.clone());
+        }
+    }
+
+    fn set_file_icon_theme(&mut self, value: &str) {
+        self.settings.file_icon_theme = value.to_owned();
+        self.settings.normalize();
+        self.settings_save_due = None;
+        let _ = save_settings(&self.settings, None);
+        apply_file_icon_async(
+            self.settings.file_icon_theme.clone(),
+            self.settings.theme.clone(),
+        );
+        self.flash_status(format!(
+            ".md icon: {}",
+            file_icon_label(&self.settings.file_icon_theme)
+        ));
     }
 
     fn cycle_theme(&mut self) {
@@ -1036,6 +1057,40 @@ impl MdPeekApp {
             if ui.button("Cycle Theme\tCtrl+T").clicked() {
                 self.cycle_theme();
                 ui.close();
+            }
+        });
+
+        let icon_label = file_icon_label(&self.settings.file_icon_theme);
+        ui.menu_button(format!(".md File Icon ({icon_label})"), |ui| {
+            if ui
+                .selectable_label(
+                    self.settings.file_icon_theme == FILE_ICON_SYSTEM,
+                    "System Default",
+                )
+                .clicked()
+            {
+                self.set_file_icon_theme(FILE_ICON_SYSTEM);
+                ui.close();
+            }
+            if ui
+                .selectable_label(
+                    self.settings.file_icon_theme == FILE_ICON_MATCH,
+                    "Match App Theme",
+                )
+                .clicked()
+            {
+                self.set_file_icon_theme(FILE_ICON_MATCH);
+                ui.close();
+            }
+            ui.separator();
+            for theme in THEMES {
+                if ui
+                    .selectable_label(self.settings.file_icon_theme == theme.key, theme.label)
+                    .clicked()
+                {
+                    self.set_file_icon_theme(theme.key);
+                    ui.close();
+                }
             }
         });
 

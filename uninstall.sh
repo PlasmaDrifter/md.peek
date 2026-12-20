@@ -36,6 +36,8 @@ echo "Removing mdpeek..."
 rm -f "$BIN_DIR/mdpeek"
 rm -f "$APPS_DIR/mdpeek.desktop"
 rm -f "$ICONS_DIR/mdpeek.svg"
+rm -f "$DATA_HOME/mime/packages/mdpeek-markdown.xml"
+rm -f "$DATA_HOME/icons/hicolor/scalable/mimetypes"/mdpeek-markdown*.svg
 
 MIMEAPPS="$CONFIG_HOME/mimeapps.list"
 if [ -f "$MIMEAPPS" ] && grep -q "mdpeek.desktop" "$MIMEAPPS"; then
@@ -44,11 +46,19 @@ if [ -f "$MIMEAPPS" ] && grep -q "mdpeek.desktop" "$MIMEAPPS"; then
     mv "$tmp_mime" "$MIMEAPPS"
 fi
 
+if command -v update-mime-database >/dev/null 2>&1 && [ -d "$DATA_HOME/mime" ]; then
+    update-mime-database "$DATA_HOME/mime" >/dev/null 2>&1 || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "$DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
+fi
+if command -v kbuildsycoca6 >/dev/null 2>&1; then
+    kbuildsycoca6 >/dev/null 2>&1 || true
+elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+    kbuildsycoca5 >/dev/null 2>&1 || true
 fi
 
 if [ "$PURGE" -eq 1 ]; then

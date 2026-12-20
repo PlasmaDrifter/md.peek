@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Dracula (.md document icon) -->
+  <path d="M52 24h104l48 48v160c0 11-9 20-20 20H52c-11 0-20-9-20-20V44c0-11 9-20 20-20z" fill="#282a36" stroke="#bd93f9" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M156 24v36c0 6.6 5.4 12 12 12h36z" fill="#8be9fd"/>
+  <path d="M74 160V96h18l22 29 22-29h18v64h-18v-36l-22 28-22-28v36H74zm98-64h16v36h13l-21 28-21-28h13V96z" fill="#f8f8f2" transform="translate(118,144) scale(0.95) translate(-128,-128)"/>
+  <rect x="64" y="200" width="128" height="10" rx="5" fill="#8be9fd"/>
+</svg>

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+use crate::file_icons::{FILE_ICON_SYSTEM, is_valid_file_icon_setting};
 use crate::themes::THEMES;
 
 pub const MIN_FONT_SIZE: f32 = 10.0;
@@ -34,6 +35,7 @@ pub enum FontStyle {
 #[serde(default)]
 pub struct Settings {
     pub theme: String,
+    pub file_icon_theme: String,
     pub font_style: FontStyle,
     pub font_size: f32,
     pub zoom_factor: f32,
@@ -48,6 +50,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: "dark".to_owned(),
+            file_icon_theme: FILE_ICON_SYSTEM.to_owned(),
             font_style: FontStyle::Sans,
             font_size: 16.0,
             zoom_factor: 1.0,
@@ -65,6 +68,9 @@ impl Settings {
     pub fn normalize(&mut self) {
         if !THEMES.iter().any(|t| t.key == self.theme) {
             self.theme = "dark".to_owned();
+        }
+        if !is_valid_file_icon_setting(&self.file_icon_theme) {
+            self.file_icon_theme = FILE_ICON_SYSTEM.to_owned();
         }
         if !self.font_size.is_finite() {
             self.font_size = 16.0;
@@ -201,6 +207,7 @@ mod tests {
         let file = dir.join("settings.json");
         let original = Settings {
             theme: "gruvbox_dark".to_owned(),
+            file_icon_theme: "match".to_owned(),
             font_style: FontStyle::Mono,
             font_size: 20.0,
             zoom_factor: 1.3,
@@ -237,6 +244,7 @@ mod tests {
     fn normalize_clamps_bounds() {
         let mut s = Settings {
             theme: "nonexistent".to_owned(),
+            file_icon_theme: "invalid".to_owned(),
             font_size: 200.0,
             zoom_factor: 0.1,
             scroll_lines: 99,
@@ -246,6 +254,7 @@ mod tests {
         };
         s.normalize();
         assert_eq!(s.theme, "dark");
+        assert_eq!(s.file_icon_theme, FILE_ICON_SYSTEM);
         assert_eq!(s.font_size, MAX_FONT_SIZE);
         assert_eq!(s.zoom_factor, MIN_ZOOM);
         assert_eq!(s.scroll_lines, MAX_SCROLL_LINES);

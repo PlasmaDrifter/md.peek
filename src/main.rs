@@ -1,6 +1,7 @@
 //! Entry point for mdpeek, a fast native Rust Markdown reader.
 
 mod app;
+mod file_icons;
 mod markdown;
 mod settings;
 mod themes;
