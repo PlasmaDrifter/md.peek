@@ -10,15 +10,15 @@ Because `mdpeek` compiles to a single native binary and renders directly via Ope
 
 ## Features
 
+- **Bidirectional Selection Sync (`Split` Mode)**: Selecting raw Markdown in the Editor highlights the exact corresponding span live in the Reader, and selecting or copying text in the Reader (including paragraphs, lists, links, tables, and fenced code blocks) highlights the matching Markdown source span in the Editor. Automatically scrolls off-screen matches into view with theme-matched, WCAG-checked highlight contrast.
+- **Drag-and-Drop & Live Reload**: Drop `.md` files onto the window to open them, with automatic file watching (`notify`) when modified externally.
 - **Fast Native Rendering & Syntax Highlighting**: Renders headings, tables, blockquotes, GFM alerts, task lists, nested lists, inline/fenced code blocks (`better_syntax_highlighting`), inline/block LaTeX math, Mermaid flowcharts and sequence diagrams, collapsible `<details>` sections, YAML frontmatter summary banners, and local/data-URI images & SVGs with responsive centered margins.
 - **Standard Copy Workflows**: Highlight and copy rendered text (`Ctrl+C`), copy full raw Markdown (`Ctrl+Shift+C` or `Ctrl+Alt+C`), or use the context/options menu.
 - **Typography & Zoom**: Document and editor zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`, `Ctrl + Mouse Wheel`) that scales text, spacing, Mermaid diagrams, and HTML figures/SVGs while keeping window chrome at OS scale, independent base font size (`Ctrl+]` / `Ctrl+[`), and `Sans` / `Serif` / `Mono` system font presets (`Noto` / `Liberation` / `DejaVu` resolved via `fc-match`).
 - **Configurable Scroll Speed**: Adjustable mouse-wheel scroll speed (`1–25` lines, default `6`) under `Options -> Scroll Lines`.
 - **10 Built-In Themes**: 8 dark themes (`Dark`, `Midnight`, `Nord`, `Dracula`, `Tokyo Night`, `Catppuccin Mocha`, `Gruvbox Dark`, `Solarized Dark`) plus `Light` and `Sepia`.
 - **Configurable `.md` File Icon**: Switch desktop/file-manager icons for `.md` files right from `Options -> .md File Icon` (`System Default`, `Match App Theme`, or any of the 10 built-in theme icons), with embedded SVGs and XDG MIME override cleanup in `uninstall.sh`.
-- **Drag-and-Drop & Live Reload**: Drop `.md` files onto the window to open them, with automatic file watching (`notify`) when modified externally.
 - **Toggleable Built-in Editor**: Switch between `Read`, `Split` (live side-by-side preview), and `Edit Only` (`Ctrl+E`), with a conditional `Save` button that appears in editing modes (`Ctrl+S` / `Ctrl+Shift+S`).
-- **Bidirectional Selection Sync (`Split` Mode)**: Selecting raw Markdown in the Editor highlights the exact corresponding span live in the Reader, and selecting or copying text in the Reader (including paragraphs, lists, links, tables, and fenced code blocks) highlights the matching Markdown source span in the Editor. Automatically scrolls off-screen matches into view with theme-matched, WCAG-checked highlight contrast.
 - **Persistent Settings**: Saved automatically to `$XDG_CONFIG_HOME/mdpeek/settings.json` (defaults to `~/.config/mdpeek/settings.json`).
 
 ## Screenshots
