@@ -14,6 +14,7 @@ Because `mdpeek` compiles to a single native binary and renders directly via Ope
 - **Drag-and-Drop & Live Reload**: Drop `.md` files onto the window to open them, with automatic file watching (`notify`) when modified externally.
 - **Fast Native Rendering & Syntax Highlighting**: Renders headings, tables, blockquotes, GFM alerts, task lists, nested lists, inline/fenced code blocks (`better_syntax_highlighting`), inline/block LaTeX math, Mermaid flowcharts and sequence diagrams, collapsible `<details>` sections, YAML frontmatter summary banners, and local/data-URI images & SVGs with responsive centered margins.
 - **Standard Copy Workflows**: Highlight and copy rendered text (`Ctrl+C`), copy full raw Markdown (`Ctrl+Shift+C` or `Ctrl+Alt+C`), or use the context/options menu.
+- **In-Document Search**: Press `Ctrl+F` (or `Options -> Find...`) to search live across rendered Reader and Editor panes with match counts, case-sensitivity toggle (`Aa`), and wrap-around navigation (`Enter`/`F3` next, `Shift+Enter`/`Shift+F3` previous, `Esc` close).
 - **Typography & Zoom**: Document and editor zoom (`Ctrl++`, `Ctrl+-`, `Ctrl+0`, `Ctrl + Mouse Wheel`) that scales text, spacing, Mermaid diagrams, and HTML figures/SVGs while keeping window chrome at OS scale, independent base font size (`Ctrl+]` / `Ctrl+[`), and `Sans` / `Serif` / `Mono` system font presets (`Noto` / `Liberation` / `DejaVu` resolved via `fc-match`).
 - **Configurable Scroll Speed**: Adjustable mouse-wheel scroll speed (`1–25` lines, default `6`) under `Options -> Scroll Lines`.
 - **10 Built-In Themes**: 8 dark themes (`Dark`, `Midnight`, `Nord`, `Dracula`, `Tokyo Night`, `Catppuccin Mocha`, `Gruvbox Dark`, `Solarized Dark`) plus `Light` and `Sepia`.
@@ -103,6 +104,10 @@ To also remove saved configuration (`~/.config/mdpeek`):
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+O` | Open file |
+| `Ctrl+F` | Find in document |
+| `Enter` / `F3` | Next search match |
+| `Shift+Enter` / `Shift+F3` | Previous search match |
+| `Esc` | Close search bar |
 | `Ctrl+N` | New Markdown document (opens Split mode) |
 | `Ctrl+E` | Toggle Read / Split editor mode |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |

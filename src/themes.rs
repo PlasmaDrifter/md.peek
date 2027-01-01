@@ -89,6 +89,27 @@ impl Theme {
         blend_rgb(base, tint, 0.12)
     }
 
+    /// Background color pair `(passive_match, active_match)` for in-document search,
+    /// tuned per theme to distinguish the active match while keeping text legible.
+    pub fn search_match_colors(self, base: Color32) -> (Color32, Color32) {
+        let passive = self.cross_highlight_bg(base);
+        let active_tint = if self.is_dark {
+            Color32::from_rgb(0xd9, 0x77, 0x06)
+        } else {
+            Color32::from_rgb(0xf5, 0x9e, 0x0b)
+        };
+        let min_contrast = self.min_highlight_contrast(base);
+        let mut factor = if self.is_dark { 0.62_f32 } else { 0.48_f32 };
+        while factor >= 0.24 {
+            let candidate = blend_rgb(base, active_tint, factor);
+            if wcag_contrast(self.text, candidate) >= min_contrast {
+                return (passive, candidate);
+            }
+            factor -= 0.04;
+        }
+        (passive, blend_rgb(base, active_tint, 0.24))
+    }
+
     /// Convert this theme into an `egui::Visuals` configuration.
     pub fn to_visuals(self) -> Visuals {
         let mut visuals = if self.is_dark {
@@ -735,6 +756,21 @@ mod tests {
             );
             assert_ne!(on_bg, theme.bg);
             assert_ne!(on_surface, theme.surface);
+        }
+    }
+
+    #[test]
+    fn search_match_colors_stay_legible_and_distinct() {
+        for theme in THEMES {
+            let (passive, active) = theme.search_match_colors(theme.bg);
+            assert_ne!(passive, theme.bg);
+            assert_ne!(active, theme.bg);
+            assert_ne!(passive, active);
+            assert!(
+                wcag_contrast(theme.text, active) >= theme.min_highlight_contrast(theme.bg) - 0.15,
+                "theme {} active search contrast too low",
+                theme.key
+            );
         }
     }
 }

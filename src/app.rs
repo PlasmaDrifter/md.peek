@@ -10,14 +10,14 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::text::{CCursor, CharIndex, LayoutJob};
+use eframe::egui::text::{CCursor, CCursorRange, CharIndex, LayoutJob};
 use eframe::egui::text_selection::LabelSelectionState;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, FontFamily, FontId, Key, Layout, Modifiers,
     MouseWheelUnit, OutputCommand, Pos2, Rect, ResizeDirection, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, TextEdit, TextFormat, Vec2, ViewportCommand,
 };
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark::{CommonMarkCache, CommonMarkViewer, SearchOptions};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::file_icons::{
@@ -28,6 +28,7 @@ use crate::markdown::{
     map_editor_selection_to_rendered, map_reader_selection_to_editor, preprocess_markdown_tracked,
     prune_data_svgs, render_html_block, render_mermaid_block,
 };
+use crate::search::SearchState;
 
 use crate::settings::{
     DEFAULT_SCROLL_LINES, FontStyle, MAX_FONT_SIZE, MAX_SCROLL_LINES, MAX_ZOOM, MIN_FONT_SIZE,
@@ -253,6 +254,7 @@ const WELCOME_MARKDOWN: &str = r#"# mdpeek (Native Rust)
 Open any `.md` file to begin reading, or toggle the editor (`Ctrl+E`) to write.
 
 - **Open File**: `Ctrl+O` or drag and drop a `.md` file onto this window
+- **Find in Document**: `Ctrl+F` (`Enter` / `F3` next, `Shift+Enter` / `Shift+F3` prev, `Esc` close)
 - **New / Edit / Save**: `Ctrl+N`, `Ctrl+E`, `Ctrl+S`, `Ctrl+Shift+S`
 - **Copy Selection**: Highlight text and press `Ctrl+C`
 - **Copy Raw Markdown**: `Ctrl+Alt+C` or `Ctrl+Shift+C`
@@ -314,6 +316,7 @@ pub struct MdPeekApp {
     reader_to_editor_highlight: Option<Range<usize>>,
     pending_scroll_editor_to_highlight: bool,
     reader_scroll_ratio: f32,
+    search: SearchState,
 }
 
 impl MdPeekApp {
@@ -373,6 +376,7 @@ impl MdPeekApp {
             reader_to_editor_highlight: None,
             pending_scroll_editor_to_highlight: false,
             reader_scroll_ratio: 0.0,
+            search: SearchState::default(),
         };
 
         app.apply_visuals_and_typography(&cc.egui_ctx);
@@ -388,6 +392,80 @@ impl MdPeekApp {
         prune_data_svgs(&active_svgs);
         self.rendered_markdown = rendered;
         self.rendered_dirty = false;
+        if self.search.is_active() {
+            self.refresh_search_matches(false);
+        }
+    }
+
+    fn open_search(&mut self) {
+        self.search.open = true;
+        self.search.focus_requested = true;
+        if !self.search.query.is_empty() {
+            self.refresh_search_matches(false);
+        }
+    }
+
+    fn close_search(&mut self) {
+        self.search.open = false;
+        self.search.focus_requested = false;
+        self.clear_search_results();
+    }
+
+    fn clear_search_results(&mut self) {
+        self.search.clear_results();
+        let reader_id = reader_viewer_id();
+        let sc = self.cache.search_cache_mut(&reader_id);
+        sc.search_query.clear();
+        sc.search_ranges.clear();
+        sc.active_search_range = None;
+        sc.active_match = None;
+    }
+
+    fn refresh_search_matches(&mut self, scroll_to_match: bool) {
+        if !self.search.is_active() {
+            self.clear_search_results();
+            return;
+        }
+        let reader_id = reader_viewer_id();
+        {
+            let sc = self.cache.search_cache_mut(&reader_id);
+            sc.search_query = self.search.query.clone();
+            sc.search_options = if self.search.case_sensitive {
+                SearchOptions::CASE_SENSITIVE
+            } else {
+                SearchOptions::empty()
+            };
+        }
+        self.cache
+            .update_search_matches(&reader_id, &self.rendered_markdown);
+        if scroll_to_match {
+            let sc = self.cache.search_cache_mut(&reader_id);
+            if !sc.search_ranges.is_empty() {
+                if sc.active_match.is_none() {
+                    sc.active_match = Some(0);
+                    sc.sync_active_search_range();
+                }
+                sc.scroll_to_active_search_match();
+            }
+        }
+        self.search.refresh_editor_matches(&self.markdown);
+        if scroll_to_match && self.search.active_editor_match.is_some() {
+            self.search.pending_scroll_editor = true;
+        }
+    }
+
+    fn step_search(&mut self, delta: isize, ctx: &egui::Context) {
+        if self.search.query.is_empty() {
+            return;
+        }
+        if !self.search.open {
+            self.search.open = true;
+            self.refresh_search_matches(false);
+        }
+        let reader_id = reader_viewer_id();
+        self.cache.go_to_match(&reader_id, delta);
+        self.search.step_editor_match(delta);
+        ctx.request_repaint();
     }
 
     fn set_mode(&mut self, mode: ViewMode) {
@@ -527,11 +605,13 @@ impl MdPeekApp {
         self.pending_scroll_reader_to_highlight = false;
         self.reader_to_editor_highlight = None;
         self.pending_scroll_editor_to_highlight = false;
-        let reader_id = reader_viewer_id();
-        let sc = self.cache.search_cache_mut(&reader_id);
-        sc.search_ranges.clear();
-        sc.active_search_range = None;
-        sc.active_match = None;
+        if !self.search.is_active() {
+            let reader_id = reader_viewer_id();
+            let sc = self.cache.search_cache_mut(&reader_id);
+            sc.search_ranges.clear();
+            sc.active_search_range = None;
+            sc.active_match = None;
+        }
     }
 
     fn sync_reader_selection_highlights(&mut self, ctx: &egui::Context) {
@@ -695,6 +775,9 @@ impl MdPeekApp {
         self.rendered_dirty = false;
         self.dirty = false;
         self.reset_doc_caches();
+        if self.search.is_active() {
+            self.clear_search_results();
+        }
         if self.mode == ViewMode::Read {
             self.set_mode(ViewMode::Split);
         }
@@ -845,6 +928,17 @@ impl MdPeekApp {
         if ctx.input_mut(|i| i.consume_key(cmd, Key::O)) {
             self.request_open_dialog(ctx);
         }
+        if ctx.input_mut(|i| i.consume_key(cmd, Key::F)) {
+            self.open_search();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F3)) {
+            self.step_search(-1, ctx);
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F3)) {
+            self.step_search(1, ctx);
+        }
+        if self.search.open && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.close_search();
+        }
         if ctx.input_mut(|i| i.consume_key(cmd, Key::N)) {
             self.request_new_file();
         }
@@ -924,6 +1018,10 @@ impl MdPeekApp {
     }
 
     fn draw_options_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if ui.button("Find...\tCtrl+F").clicked() {
+            self.open_search();
+            ui.close();
+        }
         if ui.button("Copy Markdown\tCtrl+Shift+C").clicked() {
             self.copy_raw_markdown(ctx);
             ui.close();
@@ -1251,6 +1349,138 @@ impl MdPeekApp {
             });
     }
 
+    fn draw_search_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let theme = *get_theme(&self.settings.theme);
+        let reader_id = reader_viewer_id();
+        let (match_count, active_idx) = if self.mode == ViewMode::Edit {
+            (
+                self.search.editor_matches.len(),
+                self.search.active_editor_match,
+            )
+        } else {
+            let sc = self.cache.search_cache_mut(&reader_id);
+            (sc.search_ranges.len(), sc.active_match)
+        };
+
+        let mut query_changed = false;
+        let mut case_changed = false;
+        let mut nav_delta = 0_isize;
+        let mut close_clicked = false;
+
+        egui::Panel::top("search_bar")
+            .min_size(34.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.surface)
+                    .inner_margin(egui::Margin::symmetric(10, 5))
+                    .stroke(Stroke::new(1.0, theme.border)),
+            )
+            .show(ui, |ui| {
+                let ui_font = FontId::new(13.0, FontFamily::Name("Ui".into()));
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Body, ui_font.clone());
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Button, ui_font);
+
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
+                ui.spacing_mut().button_padding = Vec2::new(8.0, 3.0);
+                ui.spacing_mut().interact_size.y = 24.0;
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Find:").color(theme.muted));
+
+                    let search_id = egui::Id::unique("mdpeek_search_input");
+                    let output = TextEdit::singleline(&mut self.search.query)
+                        .id(search_id)
+                        .hint_text("Search document...")
+                        .desired_width(220.0)
+                        .show(ui);
+                    query_changed = output.response.changed();
+
+                    if self.search.focus_requested {
+                        self.search.focus_requested = false;
+                        output.response.request_focus();
+                        let len = self.search.query.chars().count();
+                        if len > 0 {
+                            let mut state =
+                                TextEdit::load_state(ctx, search_id).unwrap_or_default();
+                            state.cursor.set_char_range(Some(CCursorRange::two(
+                                CCursor::new(CharIndex::from(0)),
+                                CCursor::new(CharIndex::from(len)),
+                            )));
+                            state.store(ctx, search_id);
+                        }
+                    }
+
+                    if output.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        nav_delta = if shift { -1 } else { 1 };
+                        output.response.request_focus();
+                    }
+
+                    if !self.search.query.is_empty() {
+                        let (count_text, count_color) = if match_count == 0 {
+                            ("0 / 0".to_owned(), theme.muted)
+                        } else {
+                            let pos = active_idx.map_or(1, |i| i + 1).min(match_count);
+                            (format!("{pos} / {match_count}"), theme.text)
+                        };
+                        ui.label(RichText::new(count_text).color(count_color));
+                    }
+
+                    let has_matches = match_count > 0;
+                    if ui
+                        .add_enabled(has_matches, egui::Button::new("<"))
+                        .on_hover_text("Previous match (Shift+Enter / Shift+F3)")
+                        .clicked()
+                    {
+                        nav_delta = -1;
+                    }
+                    if ui
+                        .add_enabled(has_matches, egui::Button::new(">"))
+                        .on_hover_text("Next match (Enter / F3)")
+                        .clicked()
+                    {
+                        nav_delta = 1;
+                    }
+
+                    let aa_label = if self.search.case_sensitive {
+                        RichText::new("Aa").color(theme.accent).strong()
+                    } else {
+                        RichText::new("Aa").color(theme.text)
+                    };
+                    if ui
+                        .selectable_label(self.search.case_sensitive, aa_label)
+                        .on_hover_text("Case sensitive")
+                        .clicked()
+                    {
+                        self.search.case_sensitive = !self.search.case_sensitive;
+                        case_changed = true;
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("x").on_hover_text("Close (Esc)").clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            });
+
+        if close_clicked {
+            self.close_search();
+            return;
+        }
+        if query_changed || case_changed {
+            self.refresh_search_matches(true);
+            ctx.request_repaint();
+        }
+        if nav_delta != 0 {
+            self.step_search(nav_delta, ctx);
+        }
+    }
+
     fn draw_reader_pane(&mut self, ui: &mut egui::Ui, theme_bg: Color32) {
         let zoom_factor = self.settings.zoom_factor;
         let avail_w = ui.available_width();
@@ -1258,14 +1488,20 @@ impl MdPeekApp {
         let scroll_scale = self.settings.scroll_lines as f32 / 3.0;
         let reader_id = reader_viewer_id();
         let theme = *get_theme(&self.settings.theme);
-        let hl_bg = theme.cross_highlight_bg(theme_bg);
-        let active_range = if self.mode == ViewMode::Split {
+        let search_active = self.search.is_active();
+        let (passive_bg, active_bg) = if search_active {
+            theme.search_match_colors(theme_bg)
+        } else {
+            let hl = theme.cross_highlight_bg(theme_bg);
+            (hl, hl)
+        };
+        let active_range = if !search_active && self.mode == ViewMode::Split {
             self.editor_to_reader_highlight.clone()
         } else {
             None
         };
 
-        {
+        if !search_active {
             let sc = self.cache.search_cache_mut(&reader_id);
             if let Some(ref range) = active_range {
                 if sc.active_search_range.as_ref() != Some(range) {
@@ -1305,7 +1541,7 @@ impl MdPeekApp {
                             .map(Path::to_path_buf);
                         let details_cache = Rc::clone(&self.details_cache);
                         let svg_cache = Rc::clone(&self.inline_svg_cache);
-                        let html_hl_bg = active_range.as_ref().map(|_| hl_bg);
+                        let html_hl_bg = active_range.as_ref().map(|_| passive_bg);
                         let html_cb = move |ui: &mut egui::Ui, html: &str| {
                             let mut dc = details_cache.borrow_mut();
                             let cache_mut = dc.get_or_insert_with(CommonMarkCache::default);
@@ -1325,15 +1561,16 @@ impl MdPeekApp {
                             .syntax_theme_dark("base16-eighties.dark")
                             .syntax_theme_light("InspiredGitHub")
                             .enable_scroll_to_heading(true)
-                            .search_match_color(hl_bg)
-                            .search_active_match_color(hl_bg)
+                            .search_match_color(passive_bg)
+                            .search_active_match_color(active_bg)
                             .render_html_fn(Some(&html_cb))
                             .render_codeblock_fn("mermaid", Some(&mermaid_cb))
                             .show_with_id(reader_id, ui, &mut self.cache, &self.rendered_markdown);
                     });
             });
 
-        if self.pending_scroll_reader_to_highlight
+        if !search_active
+            && self.pending_scroll_reader_to_highlight
             && active_range.is_some()
             && !ui.input(|i| i.pointer.any_down())
         {
@@ -1368,9 +1605,21 @@ impl MdPeekApp {
         let min_rows = ((avail_h - 32.0) / line_h).floor().max(12.0) as usize;
         let scroll_scale = self.settings.scroll_lines as f32 / 3.0;
         let theme = *get_theme(&self.settings.theme);
-        let hl_bg = theme.cross_highlight_bg(theme_surface);
+        let search_active = self.search.is_active();
+        let (passive_bg, active_bg) = theme.search_match_colors(theme_surface);
+        let hl_bg = passive_bg;
+        let search_matches = if search_active {
+            self.search.editor_matches.clone()
+        } else {
+            Vec::new()
+        };
+        let active_search_idx = if search_active {
+            self.search.active_editor_match
+        } else {
+            None
+        };
         let split_mode = self.mode == ViewMode::Split;
-        let reader_hl = if split_mode {
+        let reader_hl = if !search_active && split_mode {
             self.reader_to_editor_highlight.clone().filter(|r| {
                 r.start < r.end
                     && r.end <= self.markdown.len()
@@ -1380,6 +1629,7 @@ impl MdPeekApp {
         } else {
             None
         };
+        let scroll_search = std::mem::take(&mut self.search.pending_scroll_editor);
         let scroll_to_hl = std::mem::take(&mut self.pending_scroll_editor_to_highlight);
         let mut new_editor_sel: Option<Option<Range<usize>>> = None;
         let mut text_changed = false;
@@ -1404,7 +1654,36 @@ impl MdPeekApp {
                         ..Default::default()
                     };
 
-                    if let Some(ref hl) = reader_hl
+                    if !search_matches.is_empty() {
+                        let mut cursor = 0;
+                        for (idx, m) in search_matches.iter().enumerate() {
+                            if m.start >= cursor
+                                && m.start < m.end
+                                && m.end <= raw_text.len()
+                                && raw_text.is_char_boundary(m.start)
+                                && raw_text.is_char_boundary(m.end)
+                            {
+                                if m.start > cursor {
+                                    job.append(
+                                        &raw_text[cursor..m.start],
+                                        0.0,
+                                        base_format.clone(),
+                                    );
+                                }
+                                let mut m_format = base_format.clone();
+                                m_format.background = if active_search_idx == Some(idx) {
+                                    active_bg
+                                } else {
+                                    passive_bg
+                                };
+                                job.append(&raw_text[m.start..m.end], 0.0, m_format);
+                                cursor = m.end;
+                            }
+                        }
+                        if cursor < raw_text.len() {
+                            job.append(&raw_text[cursor..], 0.0, base_format);
+                        }
+                    } else if let Some(ref hl) = reader_hl
                         && hl.end <= raw_text.len()
                         && raw_text.is_char_boundary(hl.start)
                         && raw_text.is_char_boundary(hl.end)
@@ -1444,7 +1723,22 @@ impl MdPeekApp {
                     }
                 }
 
-                if scroll_to_hl && let Some(ref hl) = reader_hl {
+                let scroll_target = if scroll_search {
+                    active_search_idx
+                        .and_then(|idx| search_matches.get(idx))
+                        .filter(|r| {
+                            r.start < r.end
+                                && r.end <= self.markdown.len()
+                                && self.markdown.is_char_boundary(r.start)
+                                && self.markdown.is_char_boundary(r.end)
+                        })
+                } else if scroll_to_hl {
+                    reader_hl.as_ref()
+                } else {
+                    None
+                };
+
+                if let Some(hl) = scroll_target {
                     let start_char = self.markdown[..hl.start].chars().count();
                     let end_char = start_char + self.markdown[hl.start..hl.end].chars().count();
                     let start_rect = output
@@ -1462,7 +1756,7 @@ impl MdPeekApp {
                     }
                 }
 
-                if split_mode && output.response.has_focus() {
+                if split_mode && !search_active && output.response.has_focus() {
                     let selected_range = output.cursor_range.and_then(|cr| {
                         let [min, max] = cr.sorted_cursors();
                         char_range_to_byte_range(&self.markdown, min.index.into(), max.index.into())
@@ -1477,6 +1771,9 @@ impl MdPeekApp {
                 self.refresh_rendered_markdown();
             } else {
                 self.rendered_dirty = true;
+                if self.search.is_active() {
+                    self.search.refresh_editor_matches(&self.markdown);
+                }
             }
             self.reader_to_editor_highlight = None;
             self.reader_highlight_from_label = false;
@@ -1602,6 +1899,9 @@ impl eframe::App for MdPeekApp {
 
         if self.settings.show_toolbar {
             self.draw_top_bar(ui, edge_resizing);
+        }
+        if self.search.open {
+            self.draw_search_bar(ui, &ctx);
         }
 
         let content_rect = ctx.content_rect();

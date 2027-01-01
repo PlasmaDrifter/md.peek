@@ -3,6 +3,7 @@
 mod app;
 mod file_icons;
 mod markdown;
+mod search;
 mod settings;
 mod themes;
 
